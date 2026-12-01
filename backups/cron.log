@@ -2168,3 +2168,13 @@ To github.com:Chandan4862/stocks-signal-executor.git
 [Mon Nov 30 20:00:01 UTC 2026] Starting Postgres backup...
 [Mon Nov 30 20:00:02 UTC 2026] Backup saved: /home/ubuntu/stocks-signal-executor/backups/db-2026-11-30_2000.sql.gz (560K)
 [Mon Nov 30 20:00:02 UTC 2026] Pruned old backups. 9 backup(s) retained.
+[main 01c47ef] backup: db-2026-11-30_2000
+ 3 files changed, 9 insertions(+)
+ delete mode 100644 backups/db-2026-11-21_2000.sql.gz
+ create mode 100644 backups/db-2026-11-30_2000.sql.gz
+To github.com:Chandan4862/stocks-signal-executor.git
+   9b2402e..01c47ef  main -> main
+[Mon Nov 30 20:00:08 UTC 2026] Backup pushed to git.
+[Tue Dec  1 20:00:01 UTC 2026] Starting Postgres backup...
+[Tue Dec  1 20:00:02 UTC 2026] Backup saved: /home/ubuntu/stocks-signal-executor/backups/db-2026-12-01_2000.sql.gz (564K)
+[Tue Dec  1 20:00:02 UTC 2026] Pruned old backups. 9 backup(s) retained.
