@@ -1,8 +1,8 @@
-# 🧪 Mock Server
+# Mock Server
 
-Simulates all external dependencies for local development and testing:
+Simulates external dependencies for local development and testing:
 
-- **Dhan API** — orders, forever orders, holdings, positions, profile, token renewal
+- **Dhan API** — orders, forever orders, holdings, positions, profile, token renewal, IP whitelist
 - **Active Trades API** — trade signal feed
 - **Closed Trades API** — closed signal feed
 - **Dhan Auth API** — TOTP-based token generation
@@ -17,19 +17,22 @@ cd mock-server && npm install && npm run dev
 docker compose up
 ```
 
+Dev Compose points the app and worker at `http://stock_mock:4000`.
+
 ## Modes
 
-| Mode         | Env                    | Behavior                                       |
-| ------------ | ---------------------- | ---------------------------------------------- |
-| `allSuccess` | `MOCK_MODE=allSuccess` | Always returns valid responses. Deterministic. |
-| `random`     | `MOCK_MODE=random`     | Random mix of success + failures with latency. |
+| Mode         | Env                    | Behavior                                         |
+| ------------ | ---------------------- | ------------------------------------------------ |
+| `allSuccess` | `MOCK_MODE=allSuccess` | Always returns valid responses. Deterministic.   |
+| `random`     | `MOCK_MODE=random`     | Random mix of success and failures with latency. |
 
 ### Random Mode Config
 
-| Variable         | Default | Description                           |
-| ---------------- | ------- | ------------------------------------- |
-| `FAILURE_RATE`   | `0.2`   | Probability of failure (0.0 – 1.0)    |
-| `MAX_LATENCY_MS` | `500`   | Max random latency added to responses |
+| Variable         | Default | Description                                                                   |
+| ---------------- | ------- | ----------------------------------------------------------------------------- |
+| `FAILURE_RATE`   | `0.2`   | Probability of failure (0.0 – 1.0). Dev Compose sets `0.5` unless overridden. |
+| `MAX_LATENCY_MS` | `500`   | Max random latency added to responses                                         |
+| `MOCK_PORT`      | `4000`  | Listen port                                                                   |
 
 ## Endpoints
 
@@ -51,6 +54,8 @@ docker compose up
 | `GET`    | `/v2/holdings`           | List holdings                   |
 | `GET`    | `/v2/profile`            | User profile (token validation) |
 | `GET`    | `/v2/RenewToken`         | Renew access token              |
+| `GET`    | `/v2/ip/getIP`           | Read IP whitelist state         |
+| `POST`   | `/v2/ip/setIP`           | Set PRIMARY or SECONDARY IP     |
 
 ### Auth API
 
@@ -60,28 +65,27 @@ docker compose up
 
 ### Signal APIs
 
-| Method | Path                 | Description                             |
-| ------ | -------------------- | --------------------------------------- |
-| `GET`  | `/api/active-trades` | Active trade signals (3 default stocks) |
-| `GET`  | `/api/closed-trades` | Closed trade signals (1 default)        |
+| Method | Path                 | Description                                           |
+| ------ | -------------------- | ----------------------------------------------------- |
+| `GET`  | `/api/active-trades` | Active trade signals (RELIANCE, INFY, TCS by default) |
+| `GET`  | `/api/closed-trades` | Closed trade signals (HDFCBANK by default)            |
 
 ### Admin / Debug APIs
 
-| Method | Path                         | Description                             |
-| ------ | ---------------------------- | --------------------------------------- |
-| `POST` | `/admin/trigger-forever/:id` | Simulate forever order triggering       |
-| `POST` | `/admin/reset`               | Reset all in-memory state               |
-| `GET`  | `/admin/state`               | Dump all state (orders, holdings, etc.) |
-| `POST` | `/admin/signals`             | Replace active/closed signals           |
-| `POST` | `/admin/signals/add-active`  | Add one active signal                   |
-| `POST` | `/admin/signals/close/:id`   | Move active → closed                    |
-| `POST` | `/admin/signals/reset`       | Reset signals to defaults               |
-| `GET`  | `/admin/signals`             | View current signals                    |
-| `GET`  | `/health`                    | Health check + mode info                |
+| Method | Path                         | Description                                                       |
+| ------ | ---------------------------- | ----------------------------------------------------------------- |
+| `POST` | `/admin/trigger-forever/:id` | Simulate forever order triggering                                 |
+| `POST` | `/admin/holding-ltp`         | Set a holding `lastTradedPrice` (`securityId`, `lastTradedPrice`) |
+| `POST` | `/admin/reset`               | Reset all in-memory state                                         |
+| `GET`  | `/admin/state`               | Dump orders, holdings, positions                                  |
+| `POST` | `/admin/signals`             | Replace active/closed signals                                     |
+| `POST` | `/admin/signals/add-active`  | Add one active signal                                             |
+| `POST` | `/admin/signals/close/:id`   | Move active → closed                                              |
+| `POST` | `/admin/signals/reset`       | Reset signals to defaults                                         |
+| `GET`  | `/admin/signals`             | View current signals                                              |
+| `GET`  | `/health`                    | Health check + mode info                                          |
 
 ## State Consistency
-
-The mock server maintains consistent state:
 
 1. **Place order** → appears in `GET /v2/orders`
 2. **Place forever order** → appears in `GET /v2/forever/orders`
@@ -106,7 +110,14 @@ curl -X POST http://localhost:4000/admin/signals/close/1001
 # 4. Trigger a forever order (simulate price breakout)
 curl -X POST http://localhost:4000/admin/trigger-forever/100001
 
-# 5. Reset everything
+# 5. Move LTP through target or stop
+curl -X POST http://localhost:4000/admin/holding-ltp \
+  -H "Content-Type: application/json" \
+  -d '{"securityId": "2885", "lastTradedPrice": 2700}'
+
+# 6. Reset everything
 curl -X POST http://localhost:4000/admin/reset
 curl -X POST http://localhost:4000/admin/signals/reset
 ```
+
+Resolve `securityId` from `instrument_list_nse_eq` (or mock holdings after trigger). Signal `sc_id` is not always the Dhan `security_id`.

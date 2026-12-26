@@ -2,9 +2,9 @@
   NotificationWorker: Sole Telegram sender — all notifications flow through this worker.
 
   Channel routing:
-    "admin"   → loggerChatId (errors, critical alerts, system notifications)
-    "trades"  → userChatId (trade entry/exit/SL/target alerts)
-    "default" → per-user telegram_chat_id (personal DMs, looked up from DB)
+    "logger" → loggerChatId (Logger Group: audits, diagnostics)
+    "ops"    → opsChatId (Ops Group: actionable admin alerts)
+    "user"   → per-user telegram_chat_id (User DM)
 
   Rate limited: 10 msg/s global via BullMQ limiter.
 */
@@ -25,7 +25,7 @@ export function createNotificationWorker(
   pool: Pool,
   telegramSender: TelegramSender,
   loggerChatId: string,
-  userChatId?: string,
+  opsChatId?: string,
 ): Worker<NotificationJob> {
   const worker = new Worker<NotificationJob>(
     QUEUE_NAMES.NOTIFICATION,
@@ -37,19 +37,16 @@ export function createNotificationWorker(
 
       if (!targetChatId) {
         switch (channel) {
-          case "admin":
-            // Errors/critical → admin logger channel
+          case "logger":
             targetChatId = loggerChatId;
             break;
 
-          case "trades":
-            // Trade alerts → user-facing channel (falls back to logger)
-            targetChatId = userChatId || loggerChatId;
+          case "ops":
+            targetChatId = opsChatId || loggerChatId;
             break;
 
-          case "default":
+          case "user":
           default:
-            // Per-user DMs: look up their personal chat ID from DB
             if (userId) {
               const userRepo = new UserRepository(pool);
               const user = await userRepo.findById(userId);

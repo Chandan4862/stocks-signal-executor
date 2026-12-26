@@ -5,8 +5,8 @@
    DEBUG    → console only
    INFO     → console + Postgres
    WARN     → console + Postgres
-   ERROR    → console + Postgres + notification queue (→ Telegram)
-   CRITICAL → console + Postgres + notification queue (→ Telegram)
+   ERROR    → console + Postgres + notification queue (→ Logger Group)
+   CRITICAL → console + Postgres + notification queue (→ Logger Group)
 
  Notifications are enqueued to BullMQ (never sent directly).
  The NotificationWorker is the sole Telegram sender.
@@ -91,7 +91,7 @@ export class AuditLogService {
         console.error("AuditLogService: DB write failed:", err?.message);
       }
     }
-    // 3. Enqueue notification for ERROR and CRITICAL → admin channel (loggerChatId)
+    // 3. Enqueue ERROR/CRITICAL diagnostics to the Logger Group
     if (this.notifQueue && level >= LogLevel.ERROR) {
       try {
         const emoji = LEVEL_EMOJI[level];
@@ -99,7 +99,7 @@ export class AuditLogService {
         await this.notifQueue.add("audit-alert", {
           userId: this.userId ?? 0,
           text: msg,
-          channel: "admin",
+          channel: "logger",
           traceId: payload.traceId ?? `audit-${Date.now()}`,
           enqueuedAt: new Date().toISOString(),
         });
@@ -140,22 +140,45 @@ export class AuditLogService {
 
   /**
    * Enqueue a trade notification for this user.
-   * Uses 'default' channel → NotificationWorker resolves the user's
+   * Uses 'user' channel → NotificationWorker resolves the user's
    * personal telegram_chat_id from the database.
    */
   async notify(text: string): Promise<void> {
-    if (this.notifQueue) {
-      try {
-        await this.notifQueue.add("trade-alert", {
-          userId: this.userId ?? 0,
-          text,
-          channel: "default",
-          traceId: `notify-${Date.now()}`,
-          enqueuedAt: new Date().toISOString(),
-        });
-      } catch {
-        // Queue failure should never break the main flow
-      }
+    await this.enqueue("trade-alert", "user", text);
+  }
+
+  /**
+   * Enqueue an actionable operator alert to the Ops Group.
+   */
+  async notifyOps(text: string): Promise<void> {
+    await this.enqueue("ops-alert", "ops", text);
+  }
+
+  /**
+   * Enqueue a system/audit notice to the Logger Group.
+   */
+  async notifyLogger(text: string, parseMode?: "MarkdownV2" | "HTML"): Promise<void> {
+    await this.enqueue("logger-alert", "logger", text, parseMode);
+  }
+
+  private async enqueue(
+    jobName: string,
+    channel: NotificationJob["channel"],
+    text: string,
+    parseMode?: "MarkdownV2" | "HTML",
+  ): Promise<void> {
+    if (!this.notifQueue) return;
+    try {
+      await this.notifQueue.add(jobName, {
+        userId: this.userId ?? 0,
+        text,
+        parseMode,
+        channel,
+        traceId: `${channel}-${Date.now()}`,
+        enqueuedAt: new Date().toISOString(),
+      });
+    } catch {
+      // Queue failure should never break the main flow
     }
   }
 

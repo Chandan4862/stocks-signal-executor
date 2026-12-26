@@ -55,8 +55,14 @@ export function createIpSyncWorker(
 
       const result = await ipService.syncUserIp(userId, user.dhan_client_id, token, baseUrl);
 
-      // Alert on failure
+      // Alert on failure: Ops Group gets the page, user gets the account impact
       if (!result.ordersAllowed && result.action === "BLOCKED") {
+        await audit.notify(
+          `🚫 Orders blocked\n` +
+            `IP whitelist could not be updated.\n` +
+            `${result.error ?? "Unknown error"}\n` +
+            `Run /ip_status or /ip_sync after this is resolved.`,
+        );
         try {
           await notificationQueue.add("ip-alert", {
             userId,
@@ -69,7 +75,7 @@ export function createIpSyncWorker(
               `Action: ${action}\n` +
               `Error: ${result.error ?? "Unknown"}\n` +
               `Orders are blocked until IP is resolved.`,
-            channel: "admin",
+            channel: "ops",
           });
         } catch {
           // Don't let notification failure propagate

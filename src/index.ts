@@ -50,11 +50,21 @@ async function main() {
   const userService = new UserService(userRepo, vault, redis);
 
   // --- Telegram multi-user handlers ---
-  const userResolver = new UserResolverMiddleware(userRepo);
+  const userResolver = new UserResolverMiddleware(userRepo, {
+    loggerChatId: config.telegram.loggerChatId,
+    opsChatId: config.telegram.opsChatId,
+    adminUserId: config.telegram.adminUserId,
+  });
   const onboardingHandler = new OnboardingHandler(userService, vault);
   const tradingHandler = new TradingHandler(userRepo, redis, queues, config, store.pool);
   const configHandler = new ConfigHandler(store.pool);
-  const ipHandler = new IpHandler(store.pool, redis, queues, config.telegram.loggerChatId);
+  const ipHandler = new IpHandler(
+    store.pool,
+    redis,
+    queues,
+    config.telegram.opsChatId,
+    config.telegram.adminUserId,
+  );
 
   // Wire handlers into TelegramService
   telegram.setMultiUserHandlers(

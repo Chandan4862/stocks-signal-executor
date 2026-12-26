@@ -9,11 +9,11 @@
   Rate limited: 2 req/s global via BullMQ limiter.
 */
 
-import { Worker, type Job } from "bullmq";
+import { Worker, type Job, type Queue } from "bullmq";
 import type Redis from "ioredis";
 import type { Pool } from "pg";
 import type { AppConfig } from "../config/schema";
-import type { TokenRenewalJob } from "../queues/jobs";
+import type { NotificationJob, TokenRenewalJob } from "../queues/jobs";
 import { QUEUE_NAMES } from "../queues/queueRegistry";
 import { UserRepository } from "../modules/user/userRepository";
 import { CredentialVault } from "../modules/auth/credentialVault";
@@ -26,10 +26,34 @@ const DHAN_API_BASE = process.env.DHAN_API_BASE_URL
   : "https://api.dhan.co/v2";
 const DHAN_AUTH_BASE = process.env.DHAN_AUTH_BASE_URL || "https://auth.dhan.co";
 
+async function alertTokenFailure(
+  notificationQueue: Queue<NotificationJob> | undefined,
+  userId: number,
+  reason: string,
+): Promise<void> {
+  if (!notificationQueue) return;
+  try {
+    await notificationQueue.add("token-alert", {
+      userId,
+      text:
+        `🚨 Token renewal failed\n` +
+        `User: #${userId}\n` +
+        `Error: ${reason}\n` +
+        `Trading jobs for this user will skip until a token is available.`,
+      channel: "ops",
+      traceId: `token-${userId}-${Date.now()}`,
+      enqueuedAt: new Date().toISOString(),
+    });
+  } catch {
+    // Don't let notification failure propagate
+  }
+}
+
 export function createTokenRenewalWorker(
   connection: Redis,
   cfg: AppConfig,
   pool: Pool,
+  notificationQueue?: Queue<NotificationJob>,
 ): Worker<TokenRenewalJob> {
   const vault = new CredentialVault(cfg.masterEncryptionKey);
 
@@ -89,6 +113,11 @@ export function createTokenRenewalWorker(
         });
 
         if (!data.accessToken) {
+          await alertTokenFailure(
+            notificationQueue,
+            userId,
+            "generateAccessToken response missing accessToken",
+          );
           return { error: true, reason: "generateAccessToken response missing accessToken" };
         }
 
@@ -117,6 +146,11 @@ export function createTokenRenewalWorker(
           });
 
           if (!data.accessToken) {
+            await alertTokenFailure(
+              notificationQueue,
+              userId,
+              "RenewToken response missing accessToken",
+            );
             return { error: true, reason: "RenewToken response missing accessToken" };
           }
 
@@ -132,8 +166,10 @@ export function createTokenRenewalWorker(
           if (user.dhan_credentials_enc && user.dhan_credentials_iv) {
             console.log(`[TokenWorker] Renewal failed for user ${userId}, trying TOTP fallback...`);
             // Re-dispatch as GENERATE_TOTP
+            await alertTokenFailure(notificationQueue, userId, `Renewal failed: ${err?.message}`);
             return { error: true, reason: `Renewal failed: ${err?.message}`, fallbackNeeded: true };
           }
+          await alertTokenFailure(notificationQueue, userId, `Renewal failed: ${err?.message}`);
           return { error: true, reason: `Renewal failed: ${err?.message}` };
         }
       }
@@ -155,6 +191,9 @@ export function createTokenRenewalWorker(
       `[TokenWorker] Job ${job?.id} failed (attempt ${job?.attemptsMade}):`,
       err.message,
     );
+    if (job && err && job.attemptsMade >= (job.opts.attempts ?? 3)) {
+      void alertTokenFailure(notificationQueue, job.data.userId, err.message);
+    }
   });
 
   return worker;

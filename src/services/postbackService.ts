@@ -169,12 +169,13 @@ export class PostbackService {
     const trade = tradeRes.rows[0];
     const isBuyOrder = String(trade.buy_order_id) === String(orderId);
     const isExitOrder = String(trade.exit_order_id) === String(orderId);
+    const audit = trade.user_id ? this.audit.forUser(Number(trade.user_id)) : this.audit;
 
     // 4. Process based on which order matched
     if (isBuyOrder) {
-      await this.handleBuyOrderUpdate(trade, payload);
+      await this.handleBuyOrderUpdate(trade, payload, audit);
     } else if (isExitOrder) {
-      await this.handleExitOrderUpdate(trade, payload);
+      await this.handleExitOrderUpdate(trade, payload, audit);
     }
   }
 
@@ -182,7 +183,11 @@ export class PostbackService {
   /*  Buy order updates (AWAITING_ENTRY state)                           */
   /* ------------------------------------------------------------------ */
 
-  private async handleBuyOrderUpdate(trade: any, payload: PostbackPayload): Promise<void> {
+  private async handleBuyOrderUpdate(
+    trade: any,
+    payload: PostbackPayload,
+    audit: AuditLogService,
+  ): Promise<void> {
     const { orderId, orderStatus, price } = payload;
 
     if (trade.state !== TradeState.AWAITING_ENTRY) return;
@@ -199,7 +204,7 @@ export class PostbackService {
         [tradedPrice, trade.id],
       );
 
-      await this.audit.info(LifecycleEvents.BUY_PLACED, {
+      await audit.info(LifecycleEvents.BUY_PLACED, {
         id: trade.id,
         source: "postback",
         message: "Entry order TRADED (via postback). Awaiting OCO placement by scheduler.",
@@ -207,7 +212,7 @@ export class PostbackService {
         orderId,
       });
 
-      await this.audit.notify(
+      await audit.notify(
         `⚡ POSTBACK: Entry Triggered\n` +
           `Symbol: ${trade.symbol}\n` +
           `Traded @ ₹${tradedPrice} | Qty: ${trade.quantity}\n` +
@@ -218,7 +223,7 @@ export class PostbackService {
         trade.id,
       ]);
 
-      await this.audit.warn(LifecycleEvents.ERROR_OCCURRED, {
+      await audit.warn(LifecycleEvents.ERROR_OCCURRED, {
         id: trade.id,
         source: "postback",
         action: `Entry order ${orderStatus}`,
@@ -227,7 +232,7 @@ export class PostbackService {
         omsErrorDescription: payload.omsErrorDescription,
       });
 
-      await this.audit.notify(
+      await audit.notify(
         `⚡ POSTBACK: Entry ${orderStatus}\n` +
           `Symbol: ${trade.symbol}\n` +
           `Order: ${orderId}` +
@@ -240,7 +245,11 @@ export class PostbackService {
   /*  Exit order updates (ENTERED state)                                 */
   /* ------------------------------------------------------------------ */
 
-  private async handleExitOrderUpdate(trade: any, payload: PostbackPayload): Promise<void> {
+  private async handleExitOrderUpdate(
+    trade: any,
+    payload: PostbackPayload,
+    audit: AuditLogService,
+  ): Promise<void> {
     const { orderId, orderStatus, price } = payload;
 
     if (trade.state !== TradeState.ENTERED) return;
@@ -276,7 +285,7 @@ export class PostbackService {
         );
       } catch {}
 
-      await this.audit.info(LifecycleEvents.SELL_PLACED, {
+      await audit.info(LifecycleEvents.SELL_PLACED, {
         id: trade.id,
         source: "postback",
         message: "Exit order TRADED (via postback). Position closed.",
@@ -284,7 +293,7 @@ export class PostbackService {
         pnl,
       });
 
-      await this.audit.notify(
+      await audit.notify(
         `⚡ ${emoji} POSTBACK: Exit Triggered — Position Closed\n` +
           `Symbol: ${trade.symbol}\n` +
           `Entry: ₹${entryPrice} → Exit: ₹${exitPrice}\n` +
@@ -292,7 +301,7 @@ export class PostbackService {
       );
     } else if (["CANCELLED", "REJECTED", "EXPIRED"].includes(orderStatus)) {
       // Exit order failed — position UNPROTECTED
-      await this.audit.critical(LifecycleEvents.ERROR_OCCURRED, {
+      await audit.critical(LifecycleEvents.ERROR_OCCURRED, {
         id: trade.id,
         source: "postback",
         action: `Exit order ${orderStatus} — position UNPROTECTED!`,
@@ -302,12 +311,20 @@ export class PostbackService {
         omsErrorDescription: payload.omsErrorDescription,
       });
 
-      await this.audit.notify(
+      await audit.notify(
         `⚡ 🚨 POSTBACK: Exit Order ${orderStatus}\n` +
           `Symbol: ${trade.symbol}\n` +
           `Qty: ${trade.quantity} — Position UNPROTECTED!\n` +
           `Order: ${orderId}\n` +
           `Manual action required.`,
+      );
+
+      await audit.notifyOps(
+        `🚨 Exit order ${orderStatus} — position unprotected\n` +
+          `User: #${trade.user_id ?? "unknown"}\n` +
+          `Symbol: ${trade.symbol}\n` +
+          `Qty: ${trade.quantity}\n` +
+          `Order: ${orderId}`,
       );
     }
   }

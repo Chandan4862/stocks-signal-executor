@@ -35,7 +35,12 @@ export function loadConfig(): AppConfig {
     telegram: {
       botToken: env.TELEGRAM_BOT_TOKEN,
       loggerChatId: env.TELEGRAM_LOGGER_CHAT_ID,
-      userChatId: env.TELEGRAM_TRADES_CHAT_ID || undefined,
+      opsChatId: env.TELEGRAM_OPS_CHAT_ID || undefined,
+      adminUserId:
+        env.TELEGRAM_ADMIN_USER_ID ||
+        env.TELEGRAM_ADMIN_CHAT_ID ||
+        env.TELEGRAM_TRADES_CHAT_ID ||
+        undefined,
     },
     masterEncryptionKey: env.MASTER_ENCRYPTION_KEY,
     postbackPort: env.POSTBACK_PORT ? Number(env.POSTBACK_PORT) : undefined,

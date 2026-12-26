@@ -122,14 +122,14 @@ export function createTradeExecutionWorker(
           userId: job.data.userId,
           traceId: job.data.traceId,
           enqueuedAt: new Date().toISOString(),
-          chatId: "",
           text:
             `🚨 Trade execution failed permanently\n` +
+            `User: #${job.data.userId}\n` +
             `Symbol: ${job.data.signal?.sc_symbol ?? "unknown"}\n` +
             `Error: ${err.message}\n` +
             `Attempts: ${job.attemptsMade}\n` +
             `Manual review required.`,
-          channel: "trades",
+          channel: "ops",
         });
       } catch {
         // Don't let notification failure propagate

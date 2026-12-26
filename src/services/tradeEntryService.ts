@@ -117,6 +117,18 @@ export class TradeEntryService {
             ? { id: at.id, ...err.toAuditPayload() }
             : { id: at.id, error: String(err?.message || err) };
         await audit.critical(LifecycleEvents.ERROR_OCCURRED, payload);
+        await audit.notify(
+          `❌ Entry failed\n` +
+            `Symbol: ${String(at.sc_symbol || "").toUpperCase() || "unknown"}\n` +
+            `Error: ${err?.message ?? String(err)}`,
+        );
+        await audit.notifyOps(
+          `❌ Entry failed\n` +
+            `User: #${userId ?? "unknown"}\n` +
+            `Trade: #${at.id}\n` +
+            `Symbol: ${String(at.sc_symbol || "").toUpperCase() || "unknown"}\n` +
+            `Error: ${err?.message ?? String(err)}`,
+        );
         await this.logRecoScan(
           store,
           at,

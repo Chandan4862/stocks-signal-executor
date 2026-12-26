@@ -41,7 +41,7 @@ export interface NotificationJob extends BaseJob {
   chatId?: string; // explicit override (optional)
   text: string;
   parseMode?: "MarkdownV2" | "HTML";
-  channel: "default" | "trades" | "admin";
+  channel: "logger" | "ops" | "user";
 }
 
 /** Token renewal: one job per user */

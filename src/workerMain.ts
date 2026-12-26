@@ -60,8 +60,12 @@ async function main() {
   const { Telegraf } = await import("telegraf");
   const bot = new Telegraf(config.telegram.botToken);
   const telegramSender = {
-    sendMessage: async (chatId: string, text: string, _parseMode?: string) => {
-      await bot.telegram.sendMessage(chatId, text);
+    sendMessage: async (chatId: string, text: string, parseMode?: string) => {
+      await bot.telegram.sendMessage(
+        chatId,
+        text,
+        parseMode ? { parse_mode: parseMode as "MarkdownV2" | "HTML" } : undefined,
+      );
     },
   };
 
@@ -75,9 +79,9 @@ async function main() {
       pool,
       telegramSender,
       config.telegram.loggerChatId,
-      config.telegram.userChatId,
+      config.telegram.opsChatId,
     ),
-    createTokenRenewalWorker(tokenConn, config, pool),
+    createTokenRenewalWorker(tokenConn, config, pool, notificationQueue),
     createIpSyncWorker(ipSyncConn, config, pool, notificationQueue),
   ];
 

@@ -428,11 +428,16 @@ export class Scheduler {
 
         if (result.type === "holiday") {
           const today = DateTime.now().setZone("Asia/Kolkata").toFormat("dd-MMM-yyyy");
-          await this.telegram.notify(
+          const holidayText =
             `📅 *Market closed today* — ${result.reason} \\(${today}\\)\n\n` +
-              `Trading schedules are paused for the day\\.`,
-            "MarkdownV2",
-          );
+            `Trading schedules are paused for the day\\.`;
+          const notifQueue = this.queues.get(QUEUE_NAMES.NOTIFICATION);
+          if (notifQueue) {
+            const audit = new AuditLogService(this.store.pg, notifQueue);
+            await audit.notifyLogger(holidayText, "MarkdownV2");
+          } else {
+            await this.telegram.notify(holidayText, "MarkdownV2");
+          }
         }
       } else {
         console.log("✅ Market open today — all schedules active");

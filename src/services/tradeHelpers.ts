@@ -196,6 +196,14 @@ export class TradeHelpers {
           `Will retry on next tick. Manual exit may be needed.`,
       );
 
+      await audit.notifyOps(
+        `🚨 SELL FAILED — position still open\n` +
+          `User: #${tradeRow.user_id ?? "unknown"}\n` +
+          `Symbol: ${tradeRow.symbol}\n` +
+          `Qty: ${tradeRow.quantity}\n` +
+          `Error: ${err?.message ?? String(err)}`,
+      );
+
       return { success: false, error: err?.message ?? String(err) };
     }
   }

@@ -25,7 +25,8 @@ export class IpHandler {
     private pool: Pool,
     private redis: Redis,
     private queues: Map<string, Queue>,
-    private adminChatId: string,
+    private opsChatId?: string,
+    private adminUserId?: string,
   ) {}
 
   /** /ip_status — Show IP whitelist state for the calling user */
@@ -135,9 +136,17 @@ export class IpHandler {
 
   /** /ip_whitelist_all — Admin: enqueue IP sync jobs for ALL active users */
   async handleIpWhitelistAll(ctx: UserContext): Promise<void> {
-    // Admin-only check
     const chatId = ctx.chat?.id?.toString();
-    if (chatId !== this.adminChatId) {
+    const fromId = ctx.from?.id != null ? String(ctx.from.id) : "";
+    const inOpsGroup = Boolean(this.opsChatId && chatId === this.opsChatId);
+    const isAdminUser = Boolean(this.adminUserId && fromId === this.adminUserId);
+
+    if (this.opsChatId) {
+      if (!inOpsGroup || (this.adminUserId && !isAdminUser)) {
+        await ctx.reply("❌ This command is admin-only. Send it from the Ops Group.");
+        return;
+      }
+    } else if (!isAdminUser) {
       await ctx.reply("❌ This command is admin-only.");
       return;
     }
