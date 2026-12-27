@@ -19,6 +19,7 @@ import { UserRepository } from "../modules/user/userRepository";
 import { CredentialVault } from "../modules/auth/credentialVault";
 import axios from "axios";
 import { createHmac } from "crypto";
+import { runWithLogContext } from "../services/logger";
 
 const TOKEN_TTL = 86400; // 24 hours
 const DHAN_API_BASE = process.env.DHAN_API_BASE_URL
@@ -59,123 +60,130 @@ export function createTokenRenewalWorker(
 
   const worker = new Worker<TokenRenewalJob>(
     QUEUE_NAMES.TOKEN_RENEWAL,
-    async (job: Job<TokenRenewalJob>) => {
-      const { userId, action } = job.data;
-      const userRepo = new UserRepository(pool);
-      const user = await userRepo.findById(userId);
-      if (!user || !user.dhan_client_id) {
-        return { skipped: true, reason: "User or client ID not found" };
-      }
-
-      if (action === "VALIDATE") {
-        const token = await connection.get(`token:${userId}`);
-        if (!token) {
-          return { valid: false, reason: "No token in Redis" };
-        }
-        // Quick validation via Dhan profile endpoint
-        try {
-          await axios.get(`${DHAN_API_BASE}/profile`, {
-            headers: { "access-token": token },
-            timeout: 10_000,
-          });
-          return { valid: true };
-        } catch {
-          return { valid: false, reason: "Token validation failed" };
-        }
-      }
-
-      if (action === "GENERATE_TOTP") {
-        if (!user.dhan_credentials_enc || !user.dhan_credentials_iv) {
-          return { skipped: true, reason: "No TOTP credentials stored" };
+    async (job: Job<TokenRenewalJob>) =>
+      runWithLogContext({ userId: job.data.userId }, async () => {
+        const { userId, action } = job.data;
+        const userRepo = new UserRepository(pool);
+        const user = await userRepo.findById(userId);
+        if (!user || !user.dhan_client_id) {
+          return { skipped: true, reason: "User or client ID not found" };
         }
 
-        const creds = await vault.decrypt(
-          userId,
-          user.dhan_credentials_enc,
-          user.dhan_credentials_iv,
-        );
-
-        if (!creds.totpSecret || !creds.pin) {
-          return { skipped: true, reason: "Missing PIN or TOTP secret" };
+        if (action === "VALIDATE") {
+          const token = await connection.get(`token:${userId}`);
+          if (!token) {
+            return { valid: false, reason: "No token in Redis" };
+          }
+          // Quick validation via Dhan profile endpoint
+          try {
+            await axios.get(`${DHAN_API_BASE}/profile`, {
+              headers: { "access-token": token },
+              timeout: 10_000,
+            });
+            return { valid: true };
+          } catch {
+            return { valid: false, reason: "Token validation failed" };
+          }
         }
 
-        // Generate TOTP code
-        const totp = generateTotpCode(creds.totpSecret);
+        if (action === "GENERATE_TOTP") {
+          if (!user.dhan_credentials_enc || !user.dhan_credentials_iv) {
+            return { skipped: true, reason: "No TOTP credentials stored" };
+          }
 
-        // Call Dhan auth API
-        const { data } = await axios.post(`${DHAN_AUTH_BASE}/app/generateAccessToken`, null, {
-          params: {
-            dhanClientId: user.dhan_client_id,
-            pin: creds.pin,
-            totp,
-          },
-          timeout: 15_000,
-        });
-
-        if (!data.accessToken) {
-          await alertTokenFailure(
-            notificationQueue,
+          const creds = await vault.decrypt(
             userId,
-            "generateAccessToken response missing accessToken",
+            user.dhan_credentials_enc,
+            user.dhan_credentials_iv,
           );
-          return { error: true, reason: "generateAccessToken response missing accessToken" };
-        }
 
-        // Store token in Redis with 24h TTL
-        await connection.set(`token:${userId}`, data.accessToken, "EX", TOKEN_TTL);
+          if (!creds.totpSecret || !creds.pin) {
+            return { skipped: true, reason: "Missing PIN or TOTP secret" };
+          }
 
-        console.log(
-          `[TokenWorker] Generated token for user ${userId} via TOTP (expires: ${data.expiryTime ?? "~24h"})`,
-        );
-        return { success: true, expiryTime: data.expiryTime };
-      }
+          // Generate TOTP code
+          const totp = generateTotpCode(creds.totpSecret);
 
-      if (action === "PROACTIVE_RENEW") {
-        const currentToken = await connection.get(`token:${userId}`);
-        if (!currentToken) {
-          return { skipped: true, reason: "No current token to renew" };
-        }
-
-        try {
-          const { data } = await axios.get(`${DHAN_API_BASE}/RenewToken`, {
-            headers: {
-              "access-token": currentToken,
+          // Call Dhan auth API
+          const { data } = await axios.post(`${DHAN_AUTH_BASE}/app/generateAccessToken`, null, {
+            params: {
               dhanClientId: user.dhan_client_id,
+              pin: creds.pin,
+              totp,
             },
-            timeout: 10_000,
+            timeout: 15_000,
           });
 
           if (!data.accessToken) {
             await alertTokenFailure(
               notificationQueue,
               userId,
-              "RenewToken response missing accessToken",
+              "generateAccessToken response missing accessToken",
             );
-            return { error: true, reason: "RenewToken response missing accessToken" };
+            return { error: true, reason: "generateAccessToken response missing accessToken" };
           }
 
-          // Store renewed token
+          // Store token in Redis with 24h TTL
           await connection.set(`token:${userId}`, data.accessToken, "EX", TOKEN_TTL);
 
           console.log(
-            `[TokenWorker] Renewed token for user ${userId} (expires: ${data.expiryTime ?? "~24h"})`,
+            `[TokenWorker] Generated token for user ${userId} via TOTP (expires: ${data.expiryTime ?? "~24h"})`,
           );
           return { success: true, expiryTime: data.expiryTime };
-        } catch (err: any) {
-          // If renewal fails, try TOTP generation as fallback
-          if (user.dhan_credentials_enc && user.dhan_credentials_iv) {
-            console.log(`[TokenWorker] Renewal failed for user ${userId}, trying TOTP fallback...`);
-            // Re-dispatch as GENERATE_TOTP
-            await alertTokenFailure(notificationQueue, userId, `Renewal failed: ${err?.message}`);
-            return { error: true, reason: `Renewal failed: ${err?.message}`, fallbackNeeded: true };
-          }
-          await alertTokenFailure(notificationQueue, userId, `Renewal failed: ${err?.message}`);
-          return { error: true, reason: `Renewal failed: ${err?.message}` };
         }
-      }
 
-      return { skipped: true, reason: `Unknown action: ${action}` };
-    },
+        if (action === "PROACTIVE_RENEW") {
+          const currentToken = await connection.get(`token:${userId}`);
+          if (!currentToken) {
+            return { skipped: true, reason: "No current token to renew" };
+          }
+
+          try {
+            const { data } = await axios.get(`${DHAN_API_BASE}/RenewToken`, {
+              headers: {
+                "access-token": currentToken,
+                dhanClientId: user.dhan_client_id,
+              },
+              timeout: 10_000,
+            });
+
+            if (!data.accessToken) {
+              await alertTokenFailure(
+                notificationQueue,
+                userId,
+                "RenewToken response missing accessToken",
+              );
+              return { error: true, reason: "RenewToken response missing accessToken" };
+            }
+
+            // Store renewed token
+            await connection.set(`token:${userId}`, data.accessToken, "EX", TOKEN_TTL);
+
+            console.log(
+              `[TokenWorker] Renewed token for user ${userId} (expires: ${data.expiryTime ?? "~24h"})`,
+            );
+            return { success: true, expiryTime: data.expiryTime };
+          } catch (err: any) {
+            // If renewal fails, try TOTP generation as fallback
+            if (user.dhan_credentials_enc && user.dhan_credentials_iv) {
+              console.log(
+                `[TokenWorker] Renewal failed for user ${userId}, trying TOTP fallback...`,
+              );
+              // Re-dispatch as GENERATE_TOTP
+              await alertTokenFailure(notificationQueue, userId, `Renewal failed: ${err?.message}`);
+              return {
+                error: true,
+                reason: `Renewal failed: ${err?.message}`,
+                fallbackNeeded: true,
+              };
+            }
+            await alertTokenFailure(notificationQueue, userId, `Renewal failed: ${err?.message}`);
+            return { error: true, reason: `Renewal failed: ${err?.message}` };
+          }
+        }
+
+        return { skipped: true, reason: `Unknown action: ${action}` };
+      }),
     {
       connection,
       concurrency: 2,
@@ -187,13 +195,15 @@ export function createTokenRenewalWorker(
   );
 
   worker.on("failed", (job, err) => {
-    console.error(
-      `[TokenWorker] Job ${job?.id} failed (attempt ${job?.attemptsMade}):`,
-      err.message,
-    );
-    if (job && err && job.attemptsMade >= (job.opts.attempts ?? 3)) {
-      void alertTokenFailure(notificationQueue, job.data.userId, err.message);
-    }
+    runWithLogContext({ userId: job?.data.userId }, () => {
+      console.error(
+        `[TokenWorker] Job ${job?.id} failed (attempt ${job?.attemptsMade}):`,
+        err.message,
+      );
+      if (job && err && job.attemptsMade >= (job.opts.attempts ?? 3)) {
+        void alertTokenFailure(notificationQueue, job.data.userId, err.message);
+      }
+    });
   });
 
   return worker;

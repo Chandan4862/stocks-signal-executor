@@ -6,6 +6,7 @@
 
 import "dotenv/config";
 import { Pool } from "pg";
+import { initLogger } from "./services/logger";
 import { loadConfig } from "./config";
 import { createBullMQConnection } from "./services/redisProvider";
 import { DEFAULT_JOB_OPTIONS, QUEUE_NAMES } from "./queues/queueRegistry";
@@ -17,6 +18,8 @@ import { createNotificationWorker } from "./workers/notificationWorker";
 import { createTokenRenewalWorker } from "./workers/tokenRenewalWorker";
 import { createIpSyncWorker } from "./workers/ipSyncWorker";
 import type { NotificationJob } from "./queues/jobs";
+
+initLogger("worker");
 
 async function main() {
   const config = loadConfig();

@@ -44,6 +44,14 @@ export function loadConfig(): AppConfig {
     },
     masterEncryptionKey: env.MASTER_ENCRYPTION_KEY,
     postbackPort: env.POSTBACK_PORT ? Number(env.POSTBACK_PORT) : undefined,
+    logging: {
+      dir: env.LOG_DIR || "logs",
+      retentionDays: Number(env.LOG_RETENTION_DAYS || 7),
+      toConsole: !["0", "false", "no", "off"].includes(
+        (env.LOG_TO_CONSOLE || "true").toLowerCase(),
+      ),
+      level: env.LOG_LEVEL || "info",
+    },
     env: (env.NODE_ENV as any) || "development",
   });
 

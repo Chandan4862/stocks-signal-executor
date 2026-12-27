@@ -23,6 +23,7 @@ import { StateStore } from "../services/stateStore";
 import { UserRepository } from "../modules/user/userRepository";
 
 import type { Queue } from "bullmq";
+import { runWithLogContext } from "../services/logger";
 
 export function createMonitorWorker(
   connection: Redis,
@@ -32,52 +33,53 @@ export function createMonitorWorker(
 ): Worker<TradeMonitorJob> {
   const worker = new Worker<TradeMonitorJob>(
     QUEUE_NAMES.TRADE_MONITOR,
-    async (job: Job<TradeMonitorJob>) => {
-      const { userId, phase } = job.data;
+    async (job: Job<TradeMonitorJob>) =>
+      runWithLogContext({ userId: job.data.userId }, async () => {
+        const { userId, phase } = job.data;
 
-      // 1. Load user
-      const userRepo = new UserRepository(pool);
-      const user = await userRepo.findById(userId);
-      if (!user || user.status !== "ACTIVE" || !user.trading_enabled) {
-        return { skipped: true, reason: "User not active" };
-      }
+        // 1. Load user
+        const userRepo = new UserRepository(pool);
+        const user = await userRepo.findById(userId);
+        if (!user || user.status !== "ACTIVE" || !user.trading_enabled) {
+          return { skipped: true, reason: "User not active" };
+        }
 
-      if (!user.dhan_client_id) {
-        return { skipped: true, reason: "No Dhan client ID" };
-      }
+        if (!user.dhan_client_id) {
+          return { skipped: true, reason: "No Dhan client ID" };
+        }
 
-      // 2. Get token
-      const token = await connection.get(`token:${userId}`);
-      if (!token) {
-        return { skipped: true, reason: "No valid token" };
-      }
+        // 2. Get token
+        const token = await connection.get(`token:${userId}`);
+        if (!token) {
+          return { skipped: true, reason: "No valid token" };
+        }
 
-      // 3. Create user-scoped services
-      const audit = new AuditLogService(pool, notificationQueue, userId);
-      const dhan = new DhanService({ ...cfg, dhan: { clientId: user.dhan_client_id } }, audit);
-      dhan.setToken(token);
+        // 3. Create user-scoped services
+        const audit = new AuditLogService(pool, notificationQueue, userId);
+        const dhan = new DhanService({ ...cfg, dhan: { clientId: user.dhan_client_id } }, audit);
+        dhan.setToken(token);
 
-      // 3.5. IP whitelist gate
-      const baseUrl = process.env.DHAN_API_BASE_URL
-        ? `${process.env.DHAN_API_BASE_URL}/v2`
-        : "https://api.dhan.co/v2";
-      const ipService = new IpWhitelistService(pool, connection, audit);
-      await ipService.assertOrdersAllowed(userId, token, baseUrl);
+        // 3.5. IP whitelist gate
+        const baseUrl = process.env.DHAN_API_BASE_URL
+          ? `${process.env.DHAN_API_BASE_URL}/v2`
+          : "https://api.dhan.co/v2";
+        const ipService = new IpWhitelistService(pool, connection, audit);
+        await ipService.assertOrdersAllowed(userId, token, baseUrl);
 
-      const store = new StateStore(cfg);
-      (store as any).pool = pool;
+        const store = new StateStore(cfg);
+        (store as any).pool = pool;
 
-      const monitorService = new TradeMonitorService(cfg);
+        const monitorService = new TradeMonitorService(cfg);
 
-      // 4. Run the appropriate phase with userId for tenant isolation
-      if (phase === "PENDING_ENTRIES") {
-        await monitorService.monitorPendingEntries(store, dhan, audit, userId);
-      } else if (phase === "ENTERED_TRADES") {
-        await monitorService.monitorEnteredTrades(store, dhan, audit, userId);
-      }
+        // 4. Run the appropriate phase with userId for tenant isolation
+        if (phase === "PENDING_ENTRIES") {
+          await monitorService.monitorPendingEntries(store, dhan, audit, userId);
+        } else if (phase === "ENTERED_TRADES") {
+          await monitorService.monitorEnteredTrades(store, dhan, audit, userId);
+        }
 
-      return { success: true, userId, phase };
-    },
+        return { success: true, userId, phase };
+      }),
     {
       connection,
       concurrency: 5,
@@ -91,10 +93,12 @@ export function createMonitorWorker(
   );
 
   worker.on("failed", (job, err) => {
-    console.error(
-      `[MonitorWorker] Job ${job?.id} failed (attempt ${job?.attemptsMade}):`,
-      err?.message,
-    );
+    runWithLogContext({ userId: job?.data.userId }, () => {
+      console.error(
+        `[MonitorWorker] Job ${job?.id} failed (attempt ${job?.attemptsMade}):`,
+        err?.message,
+      );
+    });
   });
 
   return worker;

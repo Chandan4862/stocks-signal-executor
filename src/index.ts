@@ -1,4 +1,5 @@
 import "dotenv/config";
+import { initLogger } from "./services/logger";
 import { loadConfig } from "./config";
 import { Scheduler } from "./services/scheduler";
 import { TelegramService } from "./services/telegramService";
@@ -17,6 +18,8 @@ import { ConfigHandler } from "./telegram/handlers/configHandler";
 import { IpHandler } from "./telegram/handlers/ipHandler";
 import { UserResolverMiddleware } from "./telegram/middleware/userResolver";
 import { Client } from "pg";
+
+initLogger("app");
 
 async function main() {
   const config = loadConfig();

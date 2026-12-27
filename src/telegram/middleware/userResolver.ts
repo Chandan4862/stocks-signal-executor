@@ -10,6 +10,7 @@
 
 import type { Context, MiddlewareFn } from "telegraf";
 import type { UserRepository, UserRow } from "../../modules/user/userRepository";
+import { runWithLogContext } from "../../services/logger";
 
 /** Extend Telegraf context with user state */
 export interface UserContext extends Context {
@@ -73,15 +74,17 @@ export class UserResolverMiddleware {
       const user = await this.userRepo.findByTelegramChatId(chatId);
       ctx.state.user = user;
 
-      if (!user && !PUBLIC_COMMANDS.includes(command)) {
-        await ctx.reply(
-          "👋 Welcome! You're not registered yet.\n" +
-            "Send /start to begin setting up your trading account.",
-        );
-        return;
-      }
+      return runWithLogContext({ userId: user?.id }, async () => {
+        if (!user && !PUBLIC_COMMANDS.includes(command)) {
+          await ctx.reply(
+            "👋 Welcome! You're not registered yet.\n" +
+              "Send /start to begin setting up your trading account.",
+          );
+          return;
+        }
 
-      return next();
+        return next();
+      });
     };
   }
 }
