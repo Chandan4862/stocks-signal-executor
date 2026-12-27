@@ -66,6 +66,9 @@ class DhanStub implements BrokerPort {
   async getPositions() {
     return [];
   }
+  async getLtp() {
+    return 0;
+  }
   async validateSession() {
     return true;
   }

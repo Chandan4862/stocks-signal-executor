@@ -22,7 +22,7 @@ export interface PlaceEntryOrderParams {
   price: number;
   triggerPrice: number;
   triggerDirection: "UP" | "DOWN";
-  lastPrice?: number;
+  lastPrice: number;
 }
 
 export interface PlaceMarketSellParams {
@@ -34,20 +34,20 @@ export interface PlaceMarketSellParams {
 
 export interface OrderResult {
   orderId: string;
-  orderStatus?: string;
+  orderStatus: NormalizedOrderStatus;
 }
 
 export interface BrokerOrder {
   orderId: string;
-  orderStatus: NormalizedOrderStatus | string;
-  parentOrderId?: string;
-  childOrderId?: string;
-  filledQty?: number;
-  averageTradedPrice?: number;
-  price?: number;
-  tradingSymbol?: string;
-  instrumentId?: string;
-  errorDescription?: string;
+  orderStatus: NormalizedOrderStatus;
+  parentOrderId: string;
+  childOrderId: string;
+  filledQty: number;
+  averageTradedPrice: number;
+  price: number;
+  tradingSymbol: string;
+  instrumentId: string;
+  errorDescription: string;
 }
 
 export interface BrokerHolding {
@@ -55,14 +55,13 @@ export interface BrokerHolding {
   tradingSymbol: string;
   totalQty: number;
   avgCostPrice: number;
-  lastTradedPrice?: number;
+  lastTradedPrice: number;
 }
 
 export interface BrokerPosition {
-  tradingSymbol?: string;
-  securityId?: string;
-  quantity?: number;
-  [key: string]: unknown;
+  tradingSymbol: string;
+  securityId: string;
+  quantity: number;
 }
 
 export interface BrokerPort {
@@ -78,7 +77,7 @@ export interface BrokerPort {
   placeMarketSell(params: PlaceMarketSellParams): Promise<OrderResult>;
   getHoldings(): Promise<BrokerHolding[]>;
   getPositions(): Promise<BrokerPosition[]>;
-  getLtp?(symbol: string): Promise<number | null>;
+  getLtp(symbol: string): Promise<number>;
   validateSession(): Promise<boolean>;
 }
 
@@ -98,5 +97,8 @@ export interface BrokerSession {
     dhan_credentials_iv?: Buffer | null;
   }): Promise<SessionEnsureResult>;
   validateSession(token: string): Promise<boolean>;
-  renewSession?(token: string, user: { id: number; dhan_client_id?: string | null }): Promise<SessionEnsureResult>;
+  renewSession?(
+    token: string,
+    user: { id: number; dhan_client_id?: string | null },
+  ): Promise<SessionEnsureResult>;
 }

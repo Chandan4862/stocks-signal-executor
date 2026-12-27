@@ -1,12 +1,31 @@
 /*
   GrowwService: HTTP client for Groww Trade API v1.
   Auth: Authorization Bearer <token> + X-API-VERSION 1.0
+  Returns official raw Groww payload types only.
 */
 
 import axios, { AxiosError, AxiosInstance } from "axios";
 import { AuditLogService } from "./auditLogService";
 import { LifecycleEvents } from "../enums/trade";
 import { BrokerApiError } from "../modules/broker/brokerApiError";
+import type {
+  GrowwCancelGttResult,
+  GrowwCreateGttRequest,
+  GrowwEnvelope,
+  GrowwGtt,
+  GrowwGttListPayload,
+  GrowwHolding,
+  GrowwHoldingsPayload,
+  GrowwLtpMap,
+  GrowwOrder,
+  GrowwOrderListPayload,
+  GrowwOrderStatus,
+  GrowwPlaceOrderRequest,
+  GrowwPlaceOrderResult,
+  GrowwPosition,
+  GrowwPositionsPayload,
+  GrowwUserDetail,
+} from "../modules/broker/growwTypes";
 
 const RATE_LIMIT_RETRY_DELAY_MS = 1000;
 const MAX_RATE_LIMIT_RETRIES = 2;
@@ -22,70 +41,75 @@ export class GrowwService {
     this.http = undefined;
   }
 
-  async createGtt(body: Record<string, unknown>): Promise<any> {
-    return this.request("POST", "/v1/order-advance/create", body);
+  async createGtt(body: GrowwCreateGttRequest): Promise<GrowwGtt> {
+    return this.request<GrowwGtt>("POST", "/v1/order-advance/create", body);
   }
 
-  async listGtts(): Promise<any[]> {
-    const data = await this.request(
+  async listGtts(): Promise<GrowwGtt[]> {
+    const data = await this.request<GrowwGttListPayload>(
       "GET",
       "/v1/order-advance/list?segment=CASH&smart_order_type=GTT&page=0&page_size=50",
     );
-    return data?.orders ?? data?.payload?.orders ?? [];
+    return data.orders ?? [];
   }
 
-  async getGtt(smartOrderId: string): Promise<any> {
-    return this.request(
+  async getGtt(smartOrderId: string): Promise<GrowwGtt> {
+    return this.request<GrowwGtt>(
       "GET",
       `/v1/order-advance/status/CASH/GTT/internal/${encodeURIComponent(smartOrderId)}`,
     );
   }
 
-  async cancelGtt(smartOrderId: string): Promise<any> {
-    return this.request(
+  async cancelGtt(smartOrderId: string): Promise<GrowwCancelGttResult> {
+    return this.request<GrowwCancelGttResult>(
       "POST",
       `/v1/order-advance/cancel/CASH/GTT/${encodeURIComponent(smartOrderId)}`,
     );
   }
 
-  async placeOrder(body: Record<string, unknown>): Promise<any> {
-    return this.request("POST", "/v1/order/create", body);
+  async placeOrder(body: GrowwPlaceOrderRequest): Promise<GrowwPlaceOrderResult> {
+    return this.request<GrowwPlaceOrderResult>("POST", "/v1/order/create", body);
   }
 
-  async listOrders(): Promise<any[]> {
-    const data = await this.request("GET", "/v1/order/list?segment=CASH&page=0&page_size=100");
-    return data?.order_list ?? data?.payload?.order_list ?? [];
+  async listOrders(): Promise<GrowwOrder[]> {
+    const data = await this.request<GrowwOrderListPayload>(
+      "GET",
+      "/v1/order/list?segment=CASH&page=0&page_size=100",
+    );
+    return data.order_list ?? [];
   }
 
-  async getOrderByReference(referenceId: string): Promise<any> {
-    return this.request(
+  async getOrderByReference(referenceId: string): Promise<GrowwOrderStatus> {
+    return this.request<GrowwOrderStatus>(
       "GET",
       `/v1/order/status/reference/${encodeURIComponent(referenceId)}?segment=CASH`,
     );
   }
 
-  async getHoldings(): Promise<any[]> {
-    const data = await this.request("GET", "/v1/holdings/user");
-    return data?.holdings ?? data?.payload?.holdings ?? [];
+  async getHoldings(): Promise<GrowwHolding[]> {
+    const data = await this.request<GrowwHoldingsPayload>("GET", "/v1/holdings/user");
+    return data.holdings ?? [];
   }
 
-  async getPositions(): Promise<any[]> {
-    const data = await this.request("GET", "/v1/positions/user?segment=CASH");
-    return data?.positions ?? data?.payload?.positions ?? [];
+  async getPositions(): Promise<GrowwPosition[]> {
+    const data = await this.request<GrowwPositionsPayload>(
+      "GET",
+      "/v1/positions/user?segment=CASH",
+    );
+    return data.positions ?? [];
   }
 
-  async getLtp(symbols: string[]): Promise<Record<string, number>> {
+  async getLtp(symbols: string[]): Promise<GrowwLtpMap> {
     if (symbols.length === 0) return {};
     const exchangeSymbols = symbols.map((s) => `NSE_${s.toUpperCase()}`).join(",");
-    const data = await this.request(
+    return this.request<GrowwLtpMap>(
       "GET",
       `/v1/live-data/ltp?segment=CASH&exchange_symbols=${encodeURIComponent(exchangeSymbols)}`,
     );
-    return (data?.payload ?? data ?? {}) as Record<string, number>;
   }
 
-  async getUserDetail(): Promise<any> {
-    return this.request("GET", "/v1/user/detail");
+  async getUserDetail(): Promise<GrowwUserDetail> {
+    return this.request<GrowwUserDetail>("GET", "/v1/user/detail");
   }
 
   async validateToken(): Promise<boolean> {
@@ -97,16 +121,24 @@ export class GrowwService {
     }
   }
 
-  private async request(method: "GET" | "POST" | "PUT", path: string, body?: unknown): Promise<any> {
+  private async request<T>(
+    method: "GET" | "POST" | "PUT",
+    path: string,
+    body?: unknown,
+  ): Promise<T> {
     let rateLimitRetries = 0;
 
-    const attempt = async (): Promise<any> => {
+    const attempt = async (): Promise<T> => {
       try {
         const http = this.ensureHttp();
-        const res = await http.request({ method, url: path, data: body });
-        return unwrapGroww(res.data);
+        const res = await http.request<GrowwEnvelope<T> | T>({ method, url: path, data: body });
+        return unwrapGroww<T>(res.data);
       } catch (err) {
-        if (err instanceof AxiosError && err.response?.status === 429 && rateLimitRetries < MAX_RATE_LIMIT_RETRIES) {
+        if (
+          err instanceof AxiosError &&
+          err.response?.status === 429 &&
+          rateLimitRetries < MAX_RATE_LIMIT_RETRIES
+        ) {
           rateLimitRetries++;
           await sleep(RATE_LIMIT_RETRY_DELAY_MS);
           return attempt();
@@ -152,28 +184,29 @@ export class GrowwService {
   }
 }
 
-function unwrapGroww(data: any): any {
+function unwrapGroww<T>(data: GrowwEnvelope<T> | T): T {
   if (data && typeof data === "object" && "payload" in data) {
-    if (String(data.status).toUpperCase() === "FAILURE") {
+    const envelope = data as GrowwEnvelope<T>;
+    if (String(envelope.status).toUpperCase() === "FAILURE") {
       throw new BrokerApiError({
-        message: data.error?.message || "Groww API failure",
+        message: envelope.error?.message || "Groww API failure",
         broker: "groww",
-        errorCode: data.error?.code,
-        brokerMessage: data.error?.message,
-        responseBody: data,
-        authExpired: data.error?.code === "GA005",
+        errorCode: envelope.error?.code,
+        brokerMessage: envelope.error?.message,
+        responseBody: envelope,
+        authExpired: envelope.error?.code === "GA005",
       });
     }
-    return data.payload;
+    return envelope.payload;
   }
-  return data;
+  return data as T;
 }
 
 function toGrowwError(err: unknown, requestBody?: unknown): BrokerApiError | unknown {
   if (err instanceof BrokerApiError) return err;
   if (err instanceof AxiosError) {
     const status = err.response?.status;
-    const body = err.response?.data as any;
+    const body = err.response?.data as GrowwEnvelope<unknown> | undefined;
     const code = body?.error?.code;
     const message = body?.error?.message || err.message;
     return new BrokerApiError({

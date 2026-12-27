@@ -5,7 +5,7 @@
 */
 
 import type { AppConfig } from "../config/schema";
-import type { BrokerPort } from "../modules/broker/brokerPort";
+import type { BrokerOrder, BrokerPort } from "../modules/broker/brokerPort";
 import { BrokerApiError } from "../modules/broker/brokerApiError";
 import { brokerOrderRef } from "../modules/broker/orderRef";
 import { StateStore } from "./stateStore";
@@ -103,10 +103,11 @@ export class TradeHelpers {
         quantity: tradeRow.quantity,
       });
 
-      await store.pg.query(
-        `UPDATE trades SET sell_order_id = $1 WHERE id = $2 AND user_id = $3`,
-        [sellRes.orderId, tradeRow.id, tradeRow.user_id],
-      );
+      await store.pg.query(`UPDATE trades SET sell_order_id = $1 WHERE id = $2 AND user_id = $3`, [
+        sellRes.orderId,
+        tradeRow.id,
+        tradeRow.user_id,
+      ]);
 
       await TradeHelpers.recordPnl(store, tradeRow, exitPrice);
 
@@ -177,7 +178,7 @@ export class TradeHelpers {
     }
   }
 
-  static resolveChildPrice(childOrder: any, fallbackPrice: number): number {
+  static resolveChildPrice(childOrder: BrokerOrder, fallbackPrice: number): number {
     if (childOrder.averageTradedPrice > 0) return childOrder.averageTradedPrice;
     if (childOrder.price > 0) return childOrder.price;
     return fallbackPrice;
@@ -219,22 +220,22 @@ export class TradeHelpers {
     }
   }
 
-  static findForeverOrder(orders: any[], orderId: string): any | undefined {
+  static findForeverOrder(orders: BrokerOrder[], orderId: string): BrokerOrder | undefined {
     return orders.find((o) => String(o.orderId) === String(orderId));
   }
 
   static findChildOrder(
-    orders: any[],
+    orders: BrokerOrder[],
     parentOrderId: string,
     childOrderId?: string | null,
-  ): any | undefined {
+  ): BrokerOrder | undefined {
     if (childOrderId) {
       const byChild = orders.find((o) => String(o.orderId) === String(childOrderId));
       if (byChild) return byChild;
     }
     return orders.find(
       (o) =>
-        String(o.parentOrderId ?? o.algoId ?? "") === String(parentOrderId) ||
+        String(o.parentOrderId) === String(parentOrderId) ||
         String(o.orderId) === String(parentOrderId),
     );
   }

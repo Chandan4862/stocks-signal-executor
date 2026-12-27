@@ -17,7 +17,11 @@
 
 import type { AppConfig } from "../config/schema";
 import type { BrokerPort } from "../modules/broker/brokerPort";
-import { isFilledStatus, isRejectedOrCancelled, normalizeOrderStatus } from "../modules/broker/normalize";
+import {
+  isFilledStatus,
+  isRejectedOrCancelled,
+  normalizeOrderStatus,
+} from "../modules/broker/normalize";
 import { StateStore } from "./stateStore";
 import { AuditLogService } from "./auditLogService";
 import { LifecycleEvents, TradeState } from "../enums/trade";
@@ -128,10 +132,7 @@ export class TradeReconciliationService {
               "reconcilePositions — Path C (child order recovery)",
             );
           } else if (childOrder && isRejectedOrCancelled(childOrder.orderStatus)) {
-            const reason =
-              childOrder.errorDescription ||
-              childOrder.omsErrorDescription ||
-              `Child order ${childOrder.orderStatus}`;
+            const reason = childOrder.errorDescription || `Child order ${childOrder.orderStatus}`;
 
             await store.pg.query(
               `UPDATE trades SET state = '${TradeState.CANCELLED}' WHERE id = $1 AND user_id = $2`,
@@ -154,7 +155,10 @@ export class TradeReconciliationService {
                 `Reason: ${reason}\n` +
                 `Order was ${childOrder.orderStatus}`,
             );
-          } else if (!foreverOrder || normalizeOrderStatus(foreverOrder.orderStatus) !== "PENDING") {
+          } else if (
+            !foreverOrder ||
+            normalizeOrderStatus(foreverOrder.orderStatus) !== "PENDING"
+          ) {
             const childInfo = childOrder
               ? `child order ${childOrder.orderStatus}`
               : "no child order found";

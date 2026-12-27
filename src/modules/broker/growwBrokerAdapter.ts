@@ -1,5 +1,6 @@
 import { AuditLogService } from "../../services/auditLogService";
 import { GrowwService } from "../../services/growwService";
+import { BrokerApiError } from "./brokerApiError";
 import type {
   BrokerHolding,
   BrokerOrder,
@@ -9,6 +10,7 @@ import type {
   PlaceEntryOrderParams,
   PlaceMarketSellParams,
 } from "./brokerPort";
+import type { GrowwGtt, GrowwHolding, GrowwOrder, GrowwPosition } from "./growwTypes";
 import { normalizeOrderStatus } from "./normalize";
 import { brokerOrderRef } from "./orderRef";
 
@@ -47,12 +49,11 @@ export class GrowwBrokerAdapter implements BrokerPort {
       duration: "DAY",
     });
 
-    const orderId = String(payload?.smart_order_id ?? "");
-    if (!orderId) {
+    if (!payload.smart_order_id) {
       throw new Error("Groww GTT create response missing smart_order_id");
     }
     return {
-      orderId,
+      orderId: payload.smart_order_id,
       orderStatus: normalizeGrowwGttStatus(payload),
     };
   }
@@ -70,15 +71,13 @@ export class GrowwBrokerAdapter implements BrokerPort {
     const [orders, gtts] = await Promise.all([this.groww.listOrders(), this.groww.listGtts()]);
     const refToGtt = new Map<string, string>();
     for (const gtt of gtts) {
-      if (gtt?.reference_id && gtt?.smart_order_id) {
-        refToGtt.set(String(gtt.reference_id), String(gtt.smart_order_id));
+      if (gtt.reference_id && gtt.smart_order_id) {
+        refToGtt.set(gtt.reference_id, gtt.smart_order_id);
       }
     }
     return orders.map((order) => {
       const mapped = mapGrowwOrder(order);
-      const gttId = order?.order_reference_id
-        ? refToGtt.get(String(order.order_reference_id))
-        : undefined;
+      const gttId = order.order_reference_id ? refToGtt.get(order.order_reference_id) : undefined;
       if (gttId) mapped.parentOrderId = gttId;
       return mapped;
     });
@@ -99,51 +98,34 @@ export class GrowwBrokerAdapter implements BrokerPort {
     });
 
     return {
-      orderId: String(payload?.groww_order_id ?? ""),
-      orderStatus: normalizeOrderStatus(payload?.order_status),
+      orderId: payload.groww_order_id,
+      orderStatus: normalizeOrderStatus(payload.order_status),
     };
   }
 
   async getHoldings(): Promise<BrokerHolding[]> {
     const holdings = await this.groww.getHoldings();
-    const symbols = holdings
-      .map((h: any) => String(h.trading_symbol ?? "").toUpperCase())
-      .filter(Boolean);
+    const symbols = holdings.map((h) => h.trading_symbol.toUpperCase()).filter(Boolean);
+    const ltpMap = await this.fetchLtpMap(symbols);
 
-    let ltpMap: Record<string, number> = {};
-    try {
-      ltpMap = await this.fetchLtpMap(symbols);
-    } catch {
-      ltpMap = {};
-    }
-
-    return holdings.map((h: any) => {
-      const symbol = String(h.trading_symbol ?? "").toUpperCase();
-      const qty = Number(h.quantity ?? 0) + Number(h.t1_quantity ?? 0);
-      return {
-        securityId: symbol,
-        tradingSymbol: symbol,
-        totalQty: qty,
-        avgCostPrice: Number(h.average_price ?? 0),
-        lastTradedPrice: ltpMap[symbol],
-      };
-    });
+    return holdings.map((holding) => mapGrowwHolding(holding, ltpMap));
   }
 
   async getPositions(): Promise<BrokerPosition[]> {
     const positions = await this.groww.getPositions();
-    return positions.map((p: any) => ({
-      tradingSymbol: p.trading_symbol,
-      securityId: p.trading_symbol,
-      quantity: p.quantity,
-      ...p,
-    }));
+    return positions.map(mapGrowwPosition);
   }
 
-  async getLtp(symbol: string): Promise<number | null> {
+  async getLtp(symbol: string): Promise<number> {
     const map = await this.fetchLtpMap([symbol]);
     const value = map[symbol.toUpperCase()];
-    return value != null ? Number(value) : null;
+    if (!Number.isFinite(value) || value <= 0) {
+      throw new BrokerApiError({
+        message: `Groww LTP unavailable for ${symbol}`,
+        broker: "groww",
+      });
+    }
+    return value;
   }
 
   async validateSession(): Promise<boolean> {
@@ -178,38 +160,66 @@ function sanitizeGrowwRef(correlationId: string): string {
   return cleaned.padEnd(8, "0");
 }
 
-function normalizeGrowwGttStatus(order: any): string {
-  if (order?.triggered_at) return "TRIGGERED";
-  const status = String(order?.status ?? "").toUpperCase();
+function normalizeGrowwGttStatus(order: GrowwGtt): BrokerOrder["orderStatus"] {
+  if (order.triggered_at) return "TRIGGERED";
+  const status = String(order.status ?? "").toUpperCase();
   if (status === "ACTIVE") return "PENDING";
   if (status === "COMPLETED") return "TRIGGERED";
   return normalizeOrderStatus(status);
 }
 
-function mapGrowwGtt(order: any): BrokerOrder {
+function mapGrowwGtt(order: GrowwGtt): BrokerOrder {
   return {
-    orderId: String(order.smart_order_id ?? ""),
+    orderId: order.smart_order_id,
     orderStatus: normalizeGrowwGttStatus(order),
-    parentOrderId: String(order.smart_order_id ?? ""),
-    childOrderId: order.groww_order_id ? String(order.groww_order_id) : undefined,
+    parentOrderId: order.smart_order_id,
+    childOrderId: order.groww_order_id ?? "",
+    filledQty: 0,
+    averageTradedPrice: 0,
+    price: Number(order.trigger_price) || 0,
     tradingSymbol: order.trading_symbol,
     instrumentId: order.trading_symbol,
-    errorDescription: order.remark,
+    errorDescription: order.remark ?? "",
   };
 }
 
-function mapGrowwOrder(order: any): BrokerOrder {
+function mapGrowwOrder(order: GrowwOrder): BrokerOrder {
   return {
-    orderId: String(order.groww_order_id ?? ""),
+    orderId: order.groww_order_id,
     orderStatus: normalizeOrderStatus(order.order_status),
-    parentOrderId: order.order_reference_id ? String(order.order_reference_id) : undefined,
-    childOrderId: String(order.groww_order_id ?? ""),
-    filledQty: order.filled_quantity != null ? Number(order.filled_quantity) : undefined,
-    averageTradedPrice:
-      order.average_fill_price != null ? Number(order.average_fill_price) : undefined,
-    price: order.price != null ? Number(order.price) : undefined,
+    parentOrderId: order.order_reference_id ?? "",
+    childOrderId: order.groww_order_id,
+    filledQty: Number(order.filled_quantity) || 0,
+    averageTradedPrice: Number(order.average_fill_price) || 0,
+    price: Number(order.price) || 0,
     tradingSymbol: order.trading_symbol,
     instrumentId: order.trading_symbol,
-    errorDescription: order.remark,
+    errorDescription: order.remark ?? "",
+  };
+}
+
+function mapGrowwHolding(holding: GrowwHolding, ltpMap: Record<string, number>): BrokerHolding {
+  const symbol = holding.trading_symbol.toUpperCase();
+  const lastTradedPrice = ltpMap[symbol];
+  if (!Number.isFinite(lastTradedPrice) || lastTradedPrice <= 0) {
+    throw new BrokerApiError({
+      message: `Groww holding ${symbol} is missing lastTradedPrice`,
+      broker: "groww",
+    });
+  }
+  return {
+    securityId: symbol,
+    tradingSymbol: symbol,
+    totalQty: Number(holding.quantity ?? 0) + Number(holding.t1_quantity ?? 0),
+    avgCostPrice: Number(holding.average_price ?? 0),
+    lastTradedPrice,
+  };
+}
+
+function mapGrowwPosition(position: GrowwPosition): BrokerPosition {
+  return {
+    tradingSymbol: position.trading_symbol,
+    securityId: position.trading_symbol,
+    quantity: Number(position.quantity) || 0,
   };
 }

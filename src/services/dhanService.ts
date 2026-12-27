@@ -38,6 +38,43 @@ export interface PlaceOrderResponse {
   orderStatus: string;
 }
 
+export interface DhanForeverOrder {
+  orderId: string;
+  orderStatus: string;
+  filledQty: number;
+  averageTradedPrice: number;
+  price: number;
+  tradingSymbol: string;
+  securityId: string;
+  omsErrorDescription: string;
+}
+
+export interface DhanOrder {
+  orderId: string;
+  orderStatus: string;
+  algoId: string;
+  filledQty: number;
+  averageTradedPrice: number;
+  price: number;
+  tradingSymbol: string;
+  securityId: string;
+  omsErrorDescription: string;
+}
+
+export interface DhanHolding {
+  securityId: string;
+  tradingSymbol: string;
+  totalQty: number;
+  avgCostPrice: number;
+  lastTradedPrice: number;
+}
+
+export interface DhanPosition {
+  tradingSymbol: string;
+  securityId: string;
+  netQty: number;
+}
+
 export type OrderFlag = "SINGLE" | "OCO";
 export type LegName = "ENTRY_LEG" | "TARGET_LEG" | "STOP_LOSS_LEG";
 
@@ -443,7 +480,7 @@ export class DhanService {
     });
   }
 
-  async getForeverOrders(): Promise<any[]> {
+  async getForeverOrders(): Promise<DhanForeverOrder[]> {
     return this.withAuthRetry(async (http) => {
       const { data } = await http.get("/forever/orders");
       if (!Array.isArray(data)) {
@@ -456,7 +493,7 @@ export class DhanService {
           .catch(() => {});
         return [];
       }
-      return data;
+      return data.map((row) => normalizeDhanForeverOrder(row as Record<string, unknown>));
     });
   }
 
@@ -468,21 +505,21 @@ export class DhanService {
    * Fetch a single order by ID.
    * Used to check exit order status for entered trades.
    */
-  async getOrderById(orderId: string): Promise<any> {
+  async getOrderById(orderId: string): Promise<DhanOrder> {
     return this.withAuthRetry(async (http) => {
       const { data } = await http.get(`/orders/${orderId}`);
-      return data;
+      return normalizeDhanOrder(data as Record<string, unknown>);
     });
   }
 
   /**
    * Fetch all orders for the day.
    */
-  async getOrders(): Promise<any[]> {
+  async getOrders(): Promise<DhanOrder[]> {
     return this.withAuthRetry(async (http) => {
       const { data } = await http.get("/orders");
       if (!Array.isArray(data)) return [];
-      return data;
+      return data.map((row) => normalizeDhanOrder(row as Record<string, unknown>));
     });
   }
 
@@ -494,11 +531,11 @@ export class DhanService {
    * Fetch all current positions from Dhan.
    * Used for reconciliation between local trades table and Dhan state.
    */
-  async getPositions(): Promise<any[]> {
+  async getPositions(): Promise<DhanPosition[]> {
     return this.withAuthRetry(async (http) => {
       const { data } = await http.get("/positions");
       if (!Array.isArray(data)) return [];
-      return data;
+      return data.map((row) => normalizeDhanPosition(row as Record<string, unknown>));
     });
   }
 
@@ -507,11 +544,11 @@ export class DhanService {
    * Used for reconciliation — holdings show actual stock ownership.
    * Key fields: securityId, tradingSymbol, totalQty, availableQty, avgCostPrice
    */
-  async getHoldings(): Promise<any[]> {
+  async getHoldings(): Promise<DhanHolding[]> {
     return this.withAuthRetry(async (http) => {
       const { data } = await http.get("/holdings");
       if (!Array.isArray(data)) return [];
-      return data;
+      return data.map((row) => normalizeDhanHolding(row as Record<string, unknown>));
     });
   }
 
@@ -525,4 +562,58 @@ export class DhanService {
       return false;
     }
   }
+}
+
+function asNumber(value: unknown): number {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function asString(value: unknown): string {
+  return value == null ? "" : String(value);
+}
+
+function normalizeDhanForeverOrder(raw: Record<string, unknown>): DhanForeverOrder {
+  return {
+    orderId: asString(raw.orderId),
+    orderStatus: asString(raw.orderStatus),
+    filledQty: asNumber(raw.filledQty),
+    averageTradedPrice: asNumber(raw.averageTradedPrice),
+    price: asNumber(raw.price),
+    tradingSymbol: asString(raw.tradingSymbol),
+    securityId: asString(raw.securityId),
+    omsErrorDescription: asString(raw.omsErrorDescription),
+  };
+}
+
+function normalizeDhanOrder(raw: Record<string, unknown>): DhanOrder {
+  return {
+    orderId: asString(raw.orderId),
+    orderStatus: asString(raw.orderStatus),
+    algoId: asString(raw.algoId),
+    filledQty: asNumber(raw.filledQty),
+    averageTradedPrice: asNumber(raw.averageTradedPrice),
+    price: asNumber(raw.price),
+    tradingSymbol: asString(raw.tradingSymbol),
+    securityId: asString(raw.securityId),
+    omsErrorDescription: asString(raw.omsErrorDescription),
+  };
+}
+
+function normalizeDhanHolding(raw: Record<string, unknown>): DhanHolding {
+  return {
+    securityId: asString(raw.securityId),
+    tradingSymbol: asString(raw.tradingSymbol),
+    totalQty: asNumber(raw.totalQty),
+    avgCostPrice: asNumber(raw.avgCostPrice),
+    lastTradedPrice: asNumber(raw.lastTradedPrice),
+  };
+}
+
+function normalizeDhanPosition(raw: Record<string, unknown>): DhanPosition {
+  return {
+    tradingSymbol: asString(raw.tradingSymbol),
+    securityId: asString(raw.securityId),
+    netQty: asNumber(raw.netQty ?? raw.quantity),
+  };
 }

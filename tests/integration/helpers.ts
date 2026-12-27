@@ -8,8 +8,7 @@
 import { Client } from "pg";
 import type { AppConfig } from "../../src/config/schema";
 import { StateStore } from "../../src/services/stateStore";
-import { AuditLogService } from "../../src/services/auditLogService";
-import { DhanService, PlaceOrderResponse } from "../../src/services/dhanService";
+import type { PlaceOrderResponse } from "../../src/services/dhanService";
 import type {
   BrokerHolding,
   BrokerOrder,
@@ -49,15 +48,16 @@ export interface MockDhanState {
   cancelForeverOrderResult: () => any | Error;
 }
 
-export class MockDhanService extends DhanService implements BrokerPort {
+export class MockDhanService implements BrokerPort {
   readonly broker = "dhan";
   public state: MockDhanState;
   public calls: { method: string; args: any[] }[] = [];
 
   constructor(dhanState: MockDhanState) {
-    super(cfg, {} as any, new AuditLogService(null));
     this.state = dhanState;
   }
+
+  setToken(_token: string): void {}
 
   async resolveInstrument(symbol: string) {
     const map: Record<string, string> = {
@@ -86,7 +86,10 @@ export class MockDhanService extends DhanService implements BrokerPort {
     this.calls.push({ method: "placeForeverOrder", args: [params] });
     const result = this.state.placeForeverOrderResult();
     if (result instanceof Error) throw result;
-    return result as PlaceOrderResponse;
+    return {
+      orderId: result.orderId,
+      orderStatus: normalizeOrderStatus(result.orderStatus),
+    };
   }
 
   async cancelEntryOrder(orderId: string): Promise<void> {
@@ -97,36 +100,57 @@ export class MockDhanService extends DhanService implements BrokerPort {
 
   async getEntryOrders(): Promise<BrokerOrder[]> {
     this.calls.push({ method: "getForeverOrders", args: [] });
-    return this.state.foreverOrders.map((o) => ({
-      orderId: String(o.orderId),
-      orderStatus: normalizeOrderStatus(o.orderStatus),
-      parentOrderId: String(o.orderId),
-    }));
+    return this.state.foreverOrders.map((o) =>
+      toBrokerOrder({
+        orderId: String(o.orderId),
+        orderStatus: o.orderStatus,
+        parentOrderId: String(o.orderId),
+      }),
+    );
   }
 
-  async getOrders(): Promise<any[]> {
+  async getOrders(): Promise<BrokerOrder[]> {
     this.calls.push({ method: "getOrders", args: [] });
-    return this.state.regularOrders.map((o) => ({
-      ...o,
-      orderId: String(o.orderId ?? o.algoId ?? ""),
-      orderStatus: normalizeOrderStatus(o.orderStatus),
-      parentOrderId: o.algoId != null ? String(o.algoId) : o.parentOrderId,
-      filledQty: o.filledQty,
-      averageTradedPrice: o.averageTradedPrice,
-      price: o.price,
-    }));
+    return this.state.regularOrders.map((o) =>
+      toBrokerOrder({
+        orderId: String(o.orderId ?? o.algoId ?? ""),
+        orderStatus: o.orderStatus,
+        parentOrderId: o.algoId != null ? String(o.algoId) : o.parentOrderId,
+        childOrderId: String(o.orderId ?? ""),
+        filledQty: o.filledQty,
+        averageTradedPrice: o.averageTradedPrice,
+        price: o.price,
+        errorDescription: o.omsErrorDescription ?? o.errorDescription,
+      }),
+    );
   }
 
   async placeMarketSell(params: PlaceMarketSellParams): Promise<OrderResult> {
     this.calls.push({ method: "placeOrder", args: [params] });
     const result = this.state.placeOrderResult();
     if (result instanceof Error) throw result;
-    return result as PlaceOrderResponse;
+    return {
+      orderId: result.orderId,
+      orderStatus: normalizeOrderStatus(result.orderStatus),
+    };
   }
 
-  async getHoldings(): Promise<any[]> {
+  async getHoldings(): Promise<BrokerHolding[]> {
     this.calls.push({ method: "getHoldings", args: [] });
-    return this.state.holdings;
+    return this.state.holdings.map((h) => ({
+      securityId: String(h.securityId ?? ""),
+      tradingSymbol: String(h.tradingSymbol ?? ""),
+      totalQty: Number(h.totalQty ?? 0),
+      avgCostPrice: Number(h.avgCostPrice ?? 0),
+      lastTradedPrice: Number(h.lastTradedPrice ?? 0),
+    }));
+  }
+
+  async getLtp(symbol: string): Promise<number> {
+    const holding = this.state.holdings.find(
+      (h) => String(h.tradingSymbol).toUpperCase() === symbol.toUpperCase(),
+    );
+    return Number(holding?.lastTradedPrice ?? 0);
   }
 
   async getForeverOrders(): Promise<any[]> {
@@ -142,6 +166,7 @@ export class MockDhanService extends DhanService implements BrokerPort {
       price: req.price,
       triggerPrice: req.triggerPrice,
       triggerDirection: "UP",
+      lastPrice: req.price ?? 0,
     });
   }
 
@@ -166,6 +191,32 @@ export class MockDhanService extends DhanService implements BrokerPort {
   async validateSession(): Promise<boolean> {
     return true;
   }
+}
+
+function toBrokerOrder(partial: {
+  orderId: string;
+  orderStatus: unknown;
+  parentOrderId?: string;
+  childOrderId?: string;
+  filledQty?: number;
+  averageTradedPrice?: number;
+  price?: number;
+  tradingSymbol?: string;
+  instrumentId?: string;
+  errorDescription?: string;
+}): BrokerOrder {
+  return {
+    orderId: partial.orderId,
+    orderStatus: normalizeOrderStatus(partial.orderStatus),
+    parentOrderId: partial.parentOrderId ?? "",
+    childOrderId: partial.childOrderId ?? partial.orderId,
+    filledQty: Number(partial.filledQty ?? 0),
+    averageTradedPrice: Number(partial.averageTradedPrice ?? 0),
+    price: Number(partial.price ?? 0),
+    tradingSymbol: partial.tradingSymbol ?? "",
+    instrumentId: partial.instrumentId ?? "",
+    errorDescription: partial.errorDescription ?? "",
+  };
 }
 
 export function createDefaultDhanState(): MockDhanState {

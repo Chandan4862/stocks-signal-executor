@@ -1,5 +1,12 @@
 import type { AppConfig } from "../../config/schema";
-import { DhanApiError, DhanService } from "../../services/dhanService";
+import {
+  DhanApiError,
+  DhanService,
+  type DhanForeverOrder,
+  type DhanHolding,
+  type DhanOrder,
+  type DhanPosition,
+} from "../../services/dhanService";
 import { InstrumentLookupService } from "../../services/instrumentLookupService";
 import { AuditLogService } from "../../services/auditLogService";
 import { BrokerApiError } from "./brokerApiError";
@@ -103,13 +110,7 @@ export class DhanBrokerAdapter implements BrokerPort {
   async getHoldings(): Promise<BrokerHolding[]> {
     try {
       const holdings = await this.dhan.getHoldings();
-      return holdings.map((h: any) => ({
-        securityId: String(h.securityId ?? ""),
-        tradingSymbol: String(h.tradingSymbol ?? ""),
-        totalQty: Number(h.totalQty ?? 0),
-        avgCostPrice: Number(h.avgCostPrice ?? 0),
-        lastTradedPrice: h.lastTradedPrice != null ? Number(h.lastTradedPrice) : undefined,
-      }));
+      return holdings.map(mapDhanHolding);
     } catch (err) {
       throw wrapDhanError(err);
     }
@@ -117,10 +118,23 @@ export class DhanBrokerAdapter implements BrokerPort {
 
   async getPositions(): Promise<BrokerPosition[]> {
     try {
-      return await this.dhan.getPositions();
+      const positions = await this.dhan.getPositions();
+      return positions.map(mapDhanPosition);
     } catch (err) {
       throw wrapDhanError(err);
     }
+  }
+
+  async getLtp(symbol: string): Promise<number> {
+    const holdings = await this.getHoldings();
+    const match = holdings.find((h) => h.tradingSymbol.toUpperCase() === symbol.toUpperCase());
+    if (!match || match.lastTradedPrice <= 0) {
+      throw new BrokerApiError({
+        message: `Dhan LTP unavailable for ${symbol}`,
+        broker: "dhan",
+      });
+    }
+    return match.lastTradedPrice;
   }
 
   async validateSession(): Promise<boolean> {
@@ -138,34 +152,57 @@ export function createDhanAdapter(opts: {
   return new DhanBrokerAdapter(dhan, opts.instrumentLookup, opts.clientId);
 }
 
-function mapDhanEntryOrder(order: any): BrokerOrder {
+function mapDhanEntryOrder(order: DhanForeverOrder): BrokerOrder {
   return {
-    orderId: String(order.orderId ?? ""),
+    orderId: order.orderId,
     orderStatus: normalizeOrderStatus(order.orderStatus),
-    parentOrderId: String(order.orderId ?? ""),
-    filledQty: order.filledQty != null ? Number(order.filledQty) : undefined,
-    averageTradedPrice:
-      order.averageTradedPrice != null ? Number(order.averageTradedPrice) : undefined,
-    price: order.price != null ? Number(order.price) : undefined,
+    parentOrderId: order.orderId,
+    childOrderId: "",
+    filledQty: order.filledQty,
+    averageTradedPrice: order.averageTradedPrice,
+    price: order.price,
     tradingSymbol: order.tradingSymbol,
-    instrumentId: order.securityId != null ? String(order.securityId) : undefined,
+    instrumentId: order.securityId,
     errorDescription: order.omsErrorDescription,
   };
 }
 
-function mapDhanRegularOrder(order: any): BrokerOrder {
+function mapDhanRegularOrder(order: DhanOrder): BrokerOrder {
   return {
-    orderId: String(order.orderId ?? ""),
+    orderId: order.orderId,
     orderStatus: normalizeOrderStatus(order.orderStatus),
-    parentOrderId: order.algoId != null ? String(order.algoId) : undefined,
-    childOrderId: String(order.orderId ?? ""),
-    filledQty: order.filledQty != null ? Number(order.filledQty) : undefined,
-    averageTradedPrice:
-      order.averageTradedPrice != null ? Number(order.averageTradedPrice) : undefined,
-    price: order.price != null ? Number(order.price) : undefined,
+    parentOrderId: order.algoId,
+    childOrderId: order.orderId,
+    filledQty: order.filledQty,
+    averageTradedPrice: order.averageTradedPrice,
+    price: order.price,
     tradingSymbol: order.tradingSymbol,
-    instrumentId: order.securityId != null ? String(order.securityId) : undefined,
+    instrumentId: order.securityId,
     errorDescription: order.omsErrorDescription,
+  };
+}
+
+function mapDhanHolding(holding: DhanHolding): BrokerHolding {
+  if (!Number.isFinite(holding.lastTradedPrice) || holding.lastTradedPrice <= 0) {
+    throw new BrokerApiError({
+      message: `Dhan holding ${holding.tradingSymbol} is missing lastTradedPrice`,
+      broker: "dhan",
+    });
+  }
+  return {
+    securityId: holding.securityId,
+    tradingSymbol: holding.tradingSymbol,
+    totalQty: holding.totalQty,
+    avgCostPrice: holding.avgCostPrice,
+    lastTradedPrice: holding.lastTradedPrice,
+  };
+}
+
+function mapDhanPosition(position: DhanPosition): BrokerPosition {
+  return {
+    tradingSymbol: position.tradingSymbol,
+    securityId: position.securityId,
+    quantity: position.netQty,
   };
 }
 
@@ -181,7 +218,8 @@ function wrapDhanError(err: unknown): never {
       requestBody: err.requestBody,
       responseBody: err.responseBody,
       retryable: err.httpStatus === 429 || err.dhanErrorCode === "DH-904",
-      authExpired: err.httpStatus === 401 || err.httpStatus === 403 || err.dhanErrorCode === "DH-901",
+      authExpired:
+        err.httpStatus === 401 || err.httpStatus === 403 || err.dhanErrorCode === "DH-901",
     });
   }
   throw err;

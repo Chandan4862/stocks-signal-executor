@@ -18,7 +18,7 @@ const REJECTED = new Set(["REJECTED", "FAILED"]);
 const CANCELLED = new Set(["CANCELLED", "CANCELED"]);
 const EXPIRED = new Set(["EXPIRED"]);
 
-export function normalizeOrderStatus(raw: unknown): NormalizedOrderStatus | string {
+export function normalizeOrderStatus(raw: unknown): NormalizedOrderStatus {
   const value = String(raw ?? "").toUpperCase();
   if (PENDING.has(value)) return "PENDING";
   if (TRIGGERED.has(value)) return "TRIGGERED";
@@ -26,7 +26,7 @@ export function normalizeOrderStatus(raw: unknown): NormalizedOrderStatus | stri
   if (REJECTED.has(value)) return "REJECTED";
   if (CANCELLED.has(value)) return "CANCELLED";
   if (EXPIRED.has(value)) return "EXPIRED";
-  return value || "PENDING";
+  return "PENDING";
 }
 
 export function isFilledStatus(status: unknown): boolean {

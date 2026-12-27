@@ -13,8 +13,12 @@
 */
 
 import type { AppConfig } from "../config/schema";
-import type { BrokerPort } from "../modules/broker/brokerPort";
-import { isFilledStatus, isRejectedOrCancelled, normalizeOrderStatus } from "../modules/broker/normalize";
+import type { BrokerOrder, BrokerPort } from "../modules/broker/brokerPort";
+import {
+  isFilledStatus,
+  isRejectedOrCancelled,
+  normalizeOrderStatus,
+} from "../modules/broker/normalize";
 import { StateStore } from "./stateStore";
 import { AuditLogService } from "./auditLogService";
 import { LifecycleEvents, TradeState } from "../enums/trade";
@@ -158,7 +162,7 @@ export class TradeMonitorService {
     _broker: BrokerPort,
     audit: AuditLogService,
     tradeRow: any,
-    regularOrders: any[],
+    regularOrders: BrokerOrder[],
   ): Promise<void> {
     const childOrder = TradeHelpers.findChildOrder(
       regularOrders,
@@ -185,7 +189,7 @@ export class TradeMonitorService {
         "monitorPendingEntries",
       );
     } else if (isRejectedOrCancelled(childOrder.orderStatus)) {
-      const reason = childOrder.errorDescription || childOrder.omsErrorDescription || `Child order ${childOrder.orderStatus}`;
+      const reason = childOrder.errorDescription || `Child order ${childOrder.orderStatus}`;
       await this.markCancelled(store, audit, tradeRow, reason);
     }
   }

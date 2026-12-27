@@ -6,7 +6,11 @@ import { QuantityResolverService } from "../src/services/quantityResolverService
 import { TSLService } from "../src/services/tslService";
 import { AuditLogService } from "../src/services/auditLogService";
 import { StateStore } from "../src/services/stateStore";
-import type { BrokerPort, OrderResult, PlaceEntryOrderParams } from "../src/modules/broker/brokerPort";
+import type {
+  BrokerPort,
+  OrderResult,
+  PlaceEntryOrderParams,
+} from "../src/modules/broker/brokerPort";
 import { InstrumentLookupService } from "../src/services/instrumentLookupService";
 import { ConfigService } from "../src/services/configService";
 
@@ -57,6 +61,9 @@ class DhanStub implements BrokerPort {
   }
   async getPositions() {
     return [];
+  }
+  async getLtp() {
+    return 0;
   }
   async validateSession() {
     return true;
