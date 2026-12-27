@@ -16,13 +16,13 @@ import type { Pool } from "pg";
 import type { AppConfig } from "../config/schema";
 import type { TradeExecutionJob, NotificationJob } from "../queues/jobs";
 import { QUEUE_NAMES } from "../queues/queueRegistry";
-import { DhanService } from "../services/dhanService";
 import { TradeEntryService } from "../services/tradeEntryService";
 import { AuditLogService } from "../services/auditLogService";
 import { IpWhitelistService } from "../services/ipWhitelistService";
 import { StateStore } from "../services/stateStore";
 import { ConfigService } from "../services/configService";
 import { UserRepository } from "../modules/user/userRepository";
+import { BrokerRegistry } from "../modules/broker/brokerRegistry";
 
 export function createTradeExecutionWorker(
   connection: Redis,
@@ -42,8 +42,9 @@ export function createTradeExecutionWorker(
         return { skipped: true, reason: "User not active or trading disabled" };
       }
 
-      if (!user.dhan_client_id) {
-        return { skipped: true, reason: "No Dhan client ID configured" };
+      const ready = BrokerRegistry.isReady(user);
+      if (!ready.ok) {
+        return { skipped: true, reason: ready.reason };
       }
 
       // 2. Get user's token from Redis
@@ -54,15 +55,16 @@ export function createTradeExecutionWorker(
 
       // 3. Create user-scoped services
       const audit = new AuditLogService(pool, notificationQueue, userId);
-      const dhan = new DhanService({ ...cfg, dhan: { clientId: user.dhan_client_id } }, audit);
-      dhan.setToken(token);
+      const broker = BrokerRegistry.forUser({ user, token, audit, cfg, pool });
 
-      // 3.5. IP whitelist gate — block if orders not allowed
-      const baseUrl = process.env.DHAN_API_BASE_URL
-        ? `${process.env.DHAN_API_BASE_URL}/v2`
-        : `https://api.dhan.co/v2`;
-      const ipService = new IpWhitelistService(pool, connection, audit);
-      await ipService.assertOrdersAllowed(userId, token, baseUrl);
+      // 3.5. IP whitelist gate — Dhan only
+      if (BrokerRegistry.resolveBrokerCode(user) === "dhan") {
+        const baseUrl = process.env.DHAN_API_BASE_URL
+          ? `${process.env.DHAN_API_BASE_URL}/v2`
+          : `https://api.dhan.co/v2`;
+        const ipService = new IpWhitelistService(pool, connection, audit);
+        await ipService.assertOrdersAllowed(userId, token, baseUrl);
+      }
 
       // 4. Create a user-scoped StateStore wrapper
       const store = new StateStore(cfg);
@@ -85,7 +87,7 @@ export function createTradeExecutionWorker(
       // 7. Run trade entry for this single signal + user
       await entryService.runBuyAndInitialSl(
         store,
-        dhan,
+        broker,
         qtyResolver,
         tsl,
         audit,

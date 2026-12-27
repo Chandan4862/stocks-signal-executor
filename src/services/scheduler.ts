@@ -387,7 +387,7 @@ export class Scheduler {
     const traceId = `token-${todayKey()}`;
 
     for (const user of users) {
-      // Only renew for users with TOTP credentials
+      // Renew for users with stored broker credentials
       if (!user.dhan_credentials_enc) continue;
 
       const jobId = makeJobId(["token-renew", user.id, todayKey()]);

@@ -19,6 +19,7 @@ import { IpWhitelistService } from "../../services/ipWhitelistService";
 import { AuditLogService } from "../../services/auditLogService";
 import type { AppConfig } from "../../config/schema";
 import { DateTime } from "luxon";
+import { BrokerRegistry } from "../../modules/broker/brokerRegistry";
 
 export class TradingHandler {
   constructor(
@@ -39,9 +40,9 @@ export class TradingHandler {
       return;
     }
 
-    // Check prerequisites
-    if (!user.dhan_client_id) {
-      await ctx.reply("❌ No Dhan client ID configured. Send /setup_broker <id>");
+    const ready = BrokerRegistry.isReady(user);
+    if (!ready.ok) {
+      await ctx.reply(`❌ ${ready.reason}. Complete broker setup first.`);
       return;
     }
 
@@ -49,12 +50,22 @@ export class TradingHandler {
     if (!token && !user.dhan_credentials_enc) {
       await ctx.reply(
         "❌ No valid token or TOTP configured.\n" +
-          "Send /setup_totp <pin> <secret> to enable auto-token generation.",
+          "Send /setup_totp to enable auto-token generation.",
       );
       return;
     }
 
     await this.userRepo.setTradingEnabled(user.id, true);
+
+    const brokerCode = BrokerRegistry.resolveBrokerCode(user);
+    if (brokerCode !== "dhan") {
+      await ctx.reply(
+        `🟢 Auto-trading ENABLED on ${brokerCode}.\n` +
+          `Whitelist this server's static IP on the ${brokerCode} API dashboard before the next order.\n` +
+          `You'll receive signals starting next market open (09:20 IST).`,
+      );
+      return;
+    }
 
     // Sync IP whitelist inline
     if (token && user.dhan_client_id) {
@@ -130,7 +141,8 @@ export class TradingHandler {
         `TOTP: ${totpStatus}\n` +
         `Active Trades: ${activeTrades}\n` +
         `Deployed Capital: ₹${capital.toFixed(2)}\n` +
-        `Dhan Client: ${user.dhan_client_id ?? "Not set"}`,
+        `Broker: ${user.broker || "dhan"}\n` +
+        `Account: ${user.broker_account_id ?? user.dhan_client_id ?? "Not set"}`,
     );
   }
 

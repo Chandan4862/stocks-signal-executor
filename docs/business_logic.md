@@ -1,6 +1,6 @@
 # Trade Logic — Forever Entry, Holdings-Based SELL
 
-Entries are Forever (GTT) BUY orders. Exits are regular Market SELL orders decided from `/holdings` `lastTradedPrice`. There is no OCO / Forever stop-loss order on the position.
+Entries are broker GTT/Forever BUY orders. Exits are regular Market SELL orders decided from holdings last traded price. There is no OCO / Forever stop-loss order on the position. Trade services talk to `BrokerPort`; Dhan and Groww adapters normalize order status to `PENDING | TRIGGERED | FILLED | REJECTED | CANCELLED | EXPIRED`.
 
 > [!IMPORTANT]
 > **Same-day entries will not auto-sell.** CNC holdings appear after T+1 settlement. `monitorEnteredTrades` and Path B reconciliation skip trades whose `entered_at` is today.

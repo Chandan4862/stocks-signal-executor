@@ -16,7 +16,8 @@
 */
 
 import type { AppConfig } from "../config/schema";
-import { DhanService } from "./dhanService";
+import type { BrokerPort } from "../modules/broker/brokerPort";
+import { isFilledStatus, isRejectedOrCancelled, normalizeOrderStatus } from "../modules/broker/normalize";
 import { StateStore } from "./stateStore";
 import { AuditLogService } from "./auditLogService";
 import { LifecycleEvents, TradeState } from "../enums/trade";
@@ -32,7 +33,7 @@ export class TradeReconciliationService {
   // ENTERED → atomic sell guard → Market SELL → CLOSED_BY_ANALYST.
   async processClosedTrades(
     store: StateStore,
-    dhan: DhanService,
+    broker: BrokerPort,
     audit: AuditLogService,
     closedTrades: ClosedTrade[],
     userId?: number,
@@ -48,9 +49,9 @@ export class TradeReconciliationService {
           continue;
 
         if (tradeRow.state === TradeState.AWAITING_ENTRY) {
-          await this.handleClosedAwaitingEntry(store, dhan, audit, tradeRow, ct);
+          await this.handleClosedAwaitingEntry(store, broker, audit, tradeRow, ct);
         } else if (tradeRow.state === TradeState.ENTERED) {
-          await this.handleClosedEntered(store, dhan, audit, tradeRow, ct);
+          await this.handleClosedEntered(store, broker, audit, tradeRow, ct);
         }
       }
     } catch (err: any) {
@@ -64,16 +65,16 @@ export class TradeReconciliationService {
   // ─── reconcilePositions ───────────────────────────────────────────
   async reconcilePositions(
     store: StateStore,
-    dhan: DhanService,
+    broker: BrokerPort,
     audit: AuditLogService,
     userId?: number,
   ): Promise<void> {
     try {
-      const holdings = await dhan.getHoldings();
+      const holdings = await broker.getHoldings();
       if (!Array.isArray(holdings)) return;
 
-      const foreverOrders = await dhan.getForeverOrders();
-      const regularOrders = await dhan.getOrders();
+      const foreverOrders = await broker.getEntryOrders();
+      const regularOrders = await broker.getOrders();
 
       const userFilter = userId ? ` AND user_id = ${userId}` : "";
       const awaitingRes = await store.pg.query(
@@ -104,12 +105,14 @@ export class TradeReconciliationService {
             : undefined;
 
           // Check /orders for any child order spawned by this forever order
-          const childOrder = regularOrders.find(
-            (o) => String(o.algoId) === String(tradeRow.buy_order_id),
+          const childOrder = TradeHelpers.findChildOrder(
+            regularOrders,
+            tradeRow.buy_order_id,
+            tradeRow.broker_child_order_id,
           );
 
-          if (childOrder && childOrder.orderStatus === "TRADED") {
-            // Entry DID succeed via child order
+          if (childOrder && isFilledStatus(childOrder.orderStatus)) {
+            await TradeHelpers.persistChildOrderId(store, tradeRow, childOrder.orderId);
             const entryPrice = TradeHelpers.resolveChildPrice(
               childOrder,
               Number(tradeRow.entry_price),
@@ -124,17 +127,15 @@ export class TradeReconciliationService {
               qty,
               "reconcilePositions — Path C (child order recovery)",
             );
-          } else if (
-            childOrder &&
-            ["REJECTED", "CANCELLED", "EXPIRED"].includes(childOrder.orderStatus)
-          ) {
-            // Child order exists but failed — cancel with the actual reason
+          } else if (childOrder && isRejectedOrCancelled(childOrder.orderStatus)) {
             const reason =
-              childOrder.omsErrorDescription || `Child order ${childOrder.orderStatus}`;
+              childOrder.errorDescription ||
+              childOrder.omsErrorDescription ||
+              `Child order ${childOrder.orderStatus}`;
 
             await store.pg.query(
-              `UPDATE trades SET state = '${TradeState.CANCELLED}' WHERE id = $1`,
-              [tradeRow.id],
+              `UPDATE trades SET state = '${TradeState.CANCELLED}' WHERE id = $1 AND user_id = $2`,
+              [tradeRow.id, tradeRow.user_id],
             );
 
             await audit.warn(LifecycleEvents.ERROR_OCCURRED, {
@@ -153,15 +154,14 @@ export class TradeReconciliationService {
                 `Reason: ${reason}\n` +
                 `Order was ${childOrder.orderStatus}`,
             );
-          } else if (!foreverOrder || foreverOrder.orderStatus !== "PENDING") {
-            // No holding, no usable child, forever order gone/not pending
+          } else if (!foreverOrder || normalizeOrderStatus(foreverOrder.orderStatus) !== "PENDING") {
             const childInfo = childOrder
               ? `child order ${childOrder.orderStatus}`
               : "no child order found";
 
             await store.pg.query(
-              `UPDATE trades SET state = '${TradeState.CANCELLED}' WHERE id = $1`,
-              [tradeRow.id],
+              `UPDATE trades SET state = '${TradeState.CANCELLED}' WHERE id = $1 AND user_id = $2`,
+              [tradeRow.id, tradeRow.user_id],
             );
 
             await audit.warn(LifecycleEvents.ERROR_OCCURRED, {
@@ -203,29 +203,30 @@ export class TradeReconciliationService {
         if (!holding || holding.totalQty === 0) {
           // Path B: No holding — just close
           await store.pg.query(
-            `UPDATE trades SET state = '${TradeState.CLOSED}', exited_at = NOW() WHERE id = $1`,
-            [tradeRow.id],
+            `UPDATE trades SET state = '${TradeState.CLOSED}', exited_at = NOW() WHERE id = $1 AND user_id = $2`,
+            [tradeRow.id, tradeRow.user_id],
           );
 
           await audit.warn(LifecycleEvents.ERROR_OCCURRED, {
             id: tradeRow.id,
             action: "reconcilePositions",
-            message: "Trade was ENTERED locally but no holding found on Dhan. Marked CLOSED.",
+            message: "Trade was ENTERED locally but no holding found at broker. Marked CLOSED.",
             symbol: tradeRow.symbol,
           });
 
           await audit.notify(
             `⚠️ Position Reconciled\n` +
               `Symbol: ${tradeRow.symbol}\n` +
-              `Was ENTERED locally but no Dhan holding found.\n` +
-              `Marked CLOSED (likely manual exit from Dhan app).`,
+              `Was ENTERED locally but no broker holding found.\n` +
+              `Marked CLOSED (likely manual exit from the broker app).`,
           );
         } else if (tradeRow.sell_order_id) {
           // Path D: Holding exists but sell_order_id is set (stale sell attempt)
           // Clear sell_order_id to allow retry, then notify user
-          await store.pg.query(`UPDATE trades SET sell_order_id = NULL WHERE id = $1`, [
-            tradeRow.id,
-          ]);
+          await store.pg.query(
+            `UPDATE trades SET sell_order_id = NULL WHERE id = $1 AND user_id = $2`,
+            [tradeRow.id, tradeRow.user_id],
+          );
 
           await audit.warn(LifecycleEvents.ERROR_OCCURRED, {
             id: tradeRow.id,
@@ -289,7 +290,7 @@ export class TradeReconciliationService {
    */
   private async handleClosedAwaitingEntry(
     store: StateStore,
-    dhan: DhanService,
+    broker: BrokerPort,
     audit: AuditLogService,
     tradeRow: any,
     ct: ClosedTrade,
@@ -298,7 +299,7 @@ export class TradeReconciliationService {
       if (tradeRow.buy_order_id) {
         // Best-effort cancel — trade is still marked CLOSED even if this fails
         try {
-          await dhan.cancelForeverOrder(tradeRow.buy_order_id);
+          await broker.cancelEntryOrder(tradeRow.buy_order_id);
         } catch (cancelErr: any) {
           await audit.warn(LifecycleEvents.ERROR_OCCURRED, {
             id: tradeRow.id,
@@ -307,9 +308,10 @@ export class TradeReconciliationService {
           });
         }
       }
-      await store.pg.query(`UPDATE trades SET state = '${TradeState.CLOSED}' WHERE id = $1`, [
-        tradeRow.id,
-      ]);
+      await store.pg.query(
+        `UPDATE trades SET state = '${TradeState.CLOSED}' WHERE id = $1 AND user_id = $2`,
+        [tradeRow.id, tradeRow.user_id],
+      );
       await audit.info(LifecycleEvents.SKIP_TRADE, {
         id: tradeRow.id,
         recoId: ct.id,
@@ -336,7 +338,7 @@ export class TradeReconciliationService {
    */
   private async handleClosedEntered(
     store: StateStore,
-    dhan: DhanService,
+    broker: BrokerPort,
     audit: AuditLogService,
     tradeRow: any,
     ct: ClosedTrade,
@@ -346,7 +348,7 @@ export class TradeReconciliationService {
 
       await TradeHelpers.placeSellAndClose(this.cfg, {
         store,
-        dhan,
+        broker,
         audit,
         tradeRow,
         exitPrice,

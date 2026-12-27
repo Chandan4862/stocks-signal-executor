@@ -40,6 +40,9 @@ export function createIpSyncWorker(
       if (!user || user.status !== "ACTIVE") {
         return { skipped: true, reason: "User not active" };
       }
+      if (String(user.broker || "dhan") !== "dhan") {
+        return { skipped: true, reason: "IP sync is Dhan-only" };
+      }
       if (!user.dhan_client_id) {
         return { skipped: true, reason: "No Dhan client ID" };
       }

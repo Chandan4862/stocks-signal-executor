@@ -8,12 +8,9 @@ import type { AppConfig } from "../config/schema";
 import type { ActiveTrade } from "../models/activeTrade";
 import type { ValidatedTrade } from "../models/validatedTrade";
 import { StateStore } from "./stateStore";
-import {
-  DhanService,
-  DhanApiError,
-  PlaceOrderResponse,
-  PlaceForeverOrderRequest,
-} from "./dhanService";
+import type { BrokerPort, OrderResult } from "../modules/broker/brokerPort";
+import { BrokerApiError } from "../modules/broker/brokerApiError";
+import { brokerOrderRef } from "../modules/broker/orderRef";
 import { QuantityResolverService } from "./quantityResolverService";
 import { TSLService } from "./tslService";
 import { AuditLogService } from "./auditLogService";
@@ -27,7 +24,7 @@ export class TradeEntryService {
   // Phase 2: Run BUY + initial SL placement for newly discovered active trades
   async runBuyAndInitialSl(
     store: StateStore,
-    dhan: DhanService,
+    broker: BrokerPort,
     qtyResolver: QuantityResolverService,
     tslService: TSLService,
     audit: AuditLogService,
@@ -57,7 +54,7 @@ export class TradeEntryService {
         // Idempotency guard (Postgres-backed)
         const idempRes = await store.pg.query(
           `SELECT 1 FROM idempotency WHERE action_key = $1 AND user_id = $2`,
-          [`buy:${id}`, userId],
+          [`buy:${id}`, userId ?? 1],
         );
         if (idempRes.rows.length > 0) {
           await this.logRecoScan(
@@ -76,6 +73,7 @@ export class TradeEntryService {
         const validated = await this.validateAndResolveTrade(
           at,
           store,
+          broker,
           qtyResolver,
           tslService,
           audit,
@@ -97,7 +95,7 @@ export class TradeEntryService {
         }
 
         // Place order
-        const buyRes = await this.placeForeverEntry(dhan, validated);
+        const buyRes = await this.placeForeverEntry(broker, validated);
 
         // Persist state (idempotency, trade record, audit)
         await this.persistBuyState(store, audit, validated, buyRes, at, userId);
@@ -113,7 +111,7 @@ export class TradeEntryService {
         );
       } catch (err: any) {
         const payload =
-          err instanceof DhanApiError
+          err instanceof BrokerApiError
             ? { id: at.id, ...err.toAuditPayload() }
             : { id: at.id, error: String(err?.message || err) };
         await audit.critical(LifecycleEvents.ERROR_OCCURRED, payload);
@@ -168,6 +166,7 @@ export class TradeEntryService {
   private async validateAndResolveTrade(
     at: ActiveTrade,
     store: StateStore,
+    broker: BrokerPort,
     qtyResolver: QuantityResolverService,
     tslService: TSLService,
     audit: AuditLogService,
@@ -214,11 +213,16 @@ export class TradeEntryService {
       return null;
     }
 
-    const securityId = await instrumentLookup.resolveSecurityId(symbol);
+    const resolved =
+      (await broker.resolveInstrument(symbol)) ??
+      (await instrumentLookup.resolveSecurityId(symbol).then((securityId) =>
+        securityId ? { instrumentId: securityId, tradingSymbol: symbol } : null,
+      ));
+    const securityId = resolved?.instrumentId;
     if (!securityId) {
       await audit.error(LifecycleEvents.ERROR_OCCURRED, {
         id,
-        reason: "No instrument found in instrument_list_nse_eq",
+        reason: "No instrument found for symbol",
         symbol,
       });
       return null;
@@ -310,48 +314,45 @@ export class TradeEntryService {
   /**
    * Place entry order: SINGLE Forever Order for entry breakout/limit conditions.
    */
-  private async placeForeverEntry(
-    dhan: DhanService,
-    v: ValidatedTrade,
-  ): Promise<PlaceOrderResponse> {
+  private async placeForeverEntry(broker: BrokerPort, v: ValidatedTrade): Promise<OrderResult> {
     // Default trigger is the entryPrice
     let triggerPrice = v.entryPrice;
+    let triggerDirection: "UP" | "DOWN" = "UP";
 
     if (v.entryCondition === "between" && v.entryPrice2) {
       if (v.cmp < v.entryPrice) {
         triggerPrice = v.entryPrice; // Breakout buy
+        triggerDirection = "UP";
       } else if (v.cmp > v.entryPrice2) {
         triggerPrice = v.entryPrice2; // Buy on dip
+        triggerDirection = "DOWN";
       } else {
         // We are within range. For safety/consistency, trigger at CMP or slightly below
         triggerPrice = v.cmp;
+        triggerDirection = v.cmp <= triggerPrice ? "UP" : "DOWN";
       }
     } else if (v.entryCondition === "greater_than") {
       triggerPrice = v.entryPrice; // Buy if crosses above
+      triggerDirection = "UP";
     } else {
       triggerPrice = v.entryPrice; // Default fallback
+      triggerDirection = v.cmp <= triggerPrice ? "UP" : "DOWN";
     }
 
     // `price` for the actual limit order triggered once `triggerPrice` hits.
     // Adding a 0.5% buffer above trigger to ensure execution during fast breakouts
     const executionLimitPrice = Number((triggerPrice * 1.005).toFixed(1));
 
-    const req: PlaceForeverOrderRequest = {
-      dhanClientId: this.cfg.dhan?.clientId ?? "",
-      correlationId: `buy_${v.id}`.slice(0, 30),
-      orderFlag: "SINGLE",
-      transactionType: "BUY",
-      exchangeSegment: "NSE_EQ", // Assumes NSE Equities for now
-      productType: "CNC", // Cash and Carry delivery
-      orderType: "LIMIT",
-      validity: "DAY",
-      securityId: v.securityId,
+    return broker.placeEntryOrder({
+      correlationId: brokerOrderRef("buy", v.id),
+      instrumentId: v.securityId,
+      tradingSymbol: v.symbol,
       quantity: v.quantity,
       price: executionLimitPrice,
-      triggerPrice: triggerPrice,
-    };
-
-    return dhan.placeForeverOrder(req);
+      triggerPrice,
+      triggerDirection,
+      lastPrice: v.cmp,
+    });
   }
 
   /**
@@ -362,14 +363,14 @@ export class TradeEntryService {
     store: StateStore,
     audit: AuditLogService,
     v: ValidatedTrade,
-    buyRes: PlaceOrderResponse,
+    buyRes: OrderResult,
     reco?: ActiveTrade,
     userId?: number,
   ): Promise<void> {
     // Set idempotency guard
     await store.pg.query(
       `INSERT INTO idempotency (action_key, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
-      [`buy:${v.id}`, userId],
+      [`buy:${v.id}`, userId ?? 1],
     );
 
     // Upsert trade record with all fields
@@ -377,7 +378,7 @@ export class TradeEntryService {
       `INSERT INTO trades (id, tradingsymbol, exchange, reco_type, entry_price, quantity, state,
                            security_id, symbol, buy_order_id, target, sl_trigger, capital, reco_id, user_id)
        VALUES ($1, $2, 'NSE', 'buy', $3, $4, '${TradeState.AWAITING_ENTRY}', $5, $6, $7, $8, $9, $10, $11, $12)
-       ON CONFLICT (id) DO UPDATE SET
+       ON CONFLICT (id, user_id) DO UPDATE SET
          state = '${TradeState.AWAITING_ENTRY}',
          buy_order_id = EXCLUDED.buy_order_id,
          security_id = EXCLUDED.security_id,
@@ -398,7 +399,7 @@ export class TradeEntryService {
         v.slTrigger,
         v.capital,
         reco?.id ?? null,
-        userId ?? null,
+        userId ?? 1,
       ],
     );
 

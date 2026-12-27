@@ -514,4 +514,15 @@ export class DhanService {
       return data;
     });
   }
+
+  async validateToken(): Promise<boolean> {
+    try {
+      await this.withAuthRetry(async (http) => {
+        await http.get("/profile");
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
 }

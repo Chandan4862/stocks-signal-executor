@@ -4,7 +4,7 @@ import { TradeReconciliationService } from "../src/services/tradeReconciliationS
 import { TradeSyncService } from "../src/services/tradeSyncService";
 import { AuditLogService } from "../src/services/auditLogService";
 import { StateStore } from "../src/services/stateStore";
-import { DhanService, PlaceOrderResponse } from "../src/services/dhanService";
+import type { BrokerPort, OrderResult } from "../src/modules/broker/brokerPort";
 
 import closedApiResponse from "./fixtures/closed-api-response.json";
 
@@ -32,27 +32,51 @@ const baseCfg = {
 } as any;
 
 // ─── DhanStub ───────────────────────────────────────────────────────────────
-class DhanStub extends DhanService {
+class DhanStub implements BrokerPort {
+  readonly broker = "dhan";
   public cancelledOrders: string[] = [];
   public placedOrders: any[] = [];
 
-  async cancelForeverOrder(orderId: string): Promise<any> {
-    this.cancelledOrders.push(orderId);
-    return { orderId, orderStatus: "CANCELLED" };
+  setToken(): void {}
+  async resolveInstrument(symbol: string) {
+    return { instrumentId: "3045", tradingSymbol: symbol.toUpperCase() };
   }
-
-  async placeOrder(req: any): Promise<PlaceOrderResponse> {
+  async placeEntryOrder(): Promise<OrderResult> {
+    return { orderId: "FO", orderStatus: "PENDING" };
+  }
+  async cancelEntryOrder(orderId: string): Promise<void> {
+    this.cancelledOrders.push(orderId);
+  }
+  async getEntryOrders() {
+    return [];
+  }
+  async getOrders() {
+    return [];
+  }
+  async placeMarketSell(req: any): Promise<OrderResult> {
     this.placedOrders.push(req);
     return {
       orderId: `SELL_${req.correlationId || Date.now()}`,
-      orderStatus: "TRADED",
+      orderStatus: "FILLED",
     };
+  }
+  async getHoldings() {
+    return [];
+  }
+  async getPositions() {
+    return [];
+  }
+  async validateSession() {
+    return true;
   }
 }
 
 // ─── StoreStub ──────────────────────────────────────────────────────────────
 // Configurable: provide `localTrades` map of id → trade row to simulate DB state.
 function createStore(cfg: any, localTrades: Record<number, any> = {}) {
+  for (const trade of Object.values(localTrades)) {
+    if (trade.user_id == null) trade.user_id = 1;
+  }
   const executedQueries: { sql: string; params: any[] }[] = [];
 
   class StoreStub extends StateStore {
@@ -125,7 +149,7 @@ function createStore(cfg: any, localTrades: Record<number, any> = {}) {
 // ─── Helpers ────────────────────────────────────────────────────────────────
 function createServices(store: StateStore, cfg: any = baseCfg) {
   const audit = new AuditLogService((store as any).pg);
-  const dhan = new DhanStub(cfg, {} as any, audit);
+  const dhan = new DhanStub();
   return { dhan, audit };
 }
 
@@ -271,10 +295,8 @@ describe("processClosedTrades — Phase 4", () => {
     // Should place market SELL
     expect(dhan.placedOrders).toHaveLength(1);
     const sellOrder = dhan.placedOrders[0];
-    expect(sellOrder.transactionType).toBe("SELL");
-    expect(sellOrder.orderType).toBe("MARKET");
-    expect(sellOrder.productType).toBe("CNC");
-    expect(sellOrder.securityId).toBe("3045");
+    expect(sellOrder.instrumentId).toBe("3045");
+    expect(sellOrder.tradingSymbol).toBe("JINDALSTEL");
     expect(sellOrder.quantity).toBe(8);
     // Should update state to CLOSED_BY_ANALYST (via parameterized query)
     const stateUpdates = store.queries.filter(
@@ -367,7 +389,7 @@ describe("processClosedTrades — Phase 4", () => {
     expect(dhan.cancelledOrders).toContain("BUY_1");
     // Second trade: market sell (no exit order cancel)
     expect(dhan.placedOrders).toHaveLength(1);
-    expect(dhan.placedOrders[0].securityId).toBe("9999");
+    expect(dhan.placedOrders[0].instrumentId).toBe("9999");
   });
 
   // ── Error resilience ──
@@ -414,7 +436,7 @@ describe("processClosedTrades — Phase 4", () => {
     expect(dhan.cancelledOrders).toContain("BUY_JS");
     // TATACHEM: ENTERED → market sell (no exit order cancel)
     expect(dhan.placedOrders).toHaveLength(1);
-    expect(dhan.placedOrders[0].securityId).toBe("5050");
+    expect(dhan.placedOrders[0].instrumentId).toBe("5050");
     expect(dhan.placedOrders[0].quantity).toBe(14);
   });
 

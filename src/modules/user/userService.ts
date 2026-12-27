@@ -63,17 +63,35 @@ export class UserService {
     await this.invalidateCache(userId);
   }
 
+  async setBroker(userId: number, broker: string, accountId?: string | null): Promise<void> {
+    await this.repo.setBroker(userId, broker, accountId);
+    await this.invalidateCache(userId);
+  }
+
   async setDhanCredentials(userId: number, credentials: BrokerCredentials): Promise<void> {
+    await this.setBrokerCredentials(userId, credentials);
+  }
+
+  async setBrokerCredentials(userId: number, credentials: BrokerCredentials): Promise<void> {
     const { enc, iv } = await this.vault.encrypt(userId, credentials);
     await this.repo.setDhanCredentials(userId, enc, iv);
     await this.invalidateCache(userId);
   }
 
   async getDhanCredentials(userId: number): Promise<BrokerCredentials | null> {
+    return this.getBrokerCredentials(userId);
+  }
+
+  async getBrokerCredentials(userId: number): Promise<BrokerCredentials | null> {
     const user = await this.repo.findById(userId);
     if (!user?.dhan_credentials_enc || !user?.dhan_credentials_iv) return null;
 
     return this.vault.decrypt(userId, user.dhan_credentials_enc, user.dhan_credentials_iv);
+  }
+
+  async clearBrokerCredentials(userId: number): Promise<void> {
+    await this.repo.clearBrokerCredentials(userId);
+    await this.invalidateCache(userId);
   }
 
   // ─── State Management ──────────────────────────────────────────────

@@ -1,6 +1,6 @@
 # stocks-signal-executor
 
-Multi-tenant NSE equity trading executor. The app reads analyst signals, places Dhan Forever BUY orders, monitors holdings, and talks to users over Telegram.
+Multi-tenant NSE equity trading executor. The app reads analyst signals, places broker GTT/Forever BUY orders, monitors holdings, and talks to users over Telegram. Supported brokers: Dhan and Groww.
 
 ## Architecture
 
@@ -94,9 +94,11 @@ npx nodemon --exec "npx ts-node src/workerMain.ts" --ext ts --watch src
 
 1. `/start`
 2. `/register`
-3. `/setup_broker <dhan_client_id>`
-4. `/setup_totp <pin> <totp_secret>`
+3. `/setup_broker dhan <client_id>` or `/setup_broker groww`
+4. Dhan: `/setup_totp <pin> <totp_secret>` · Groww: `/setup_totp <api_key> <totp_secret>`
 5. `/enable`
+
+Switch brokers with `/switch_broker <dhan|groww>` after `/disable` and with no open trades.
 
 Registered commands:
 

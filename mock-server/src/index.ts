@@ -11,6 +11,7 @@ import express from "express";
 import { loadConfig } from "./config";
 import { createMockMiddleware } from "./mock.controller";
 import dhanRoutes from "./dhan.routes";
+import growwRoutes from "./groww.routes";
 import tradesRoutes from "./trades.routes";
 
 const config = loadConfig();
@@ -31,6 +32,7 @@ app.use(createMockMiddleware(config));
 
 // Mount routes
 app.use(dhanRoutes);
+app.use(growwRoutes);
 app.use(tradesRoutes);
 
 // Health check
@@ -59,6 +61,7 @@ app.listen(config.port, () => {
   }
   console.log(`\n   Endpoints:`);
   console.log(`   ├─ Dhan API:     http://localhost:${config.port}/v2/...`);
+  console.log(`   ├─ Groww API:    http://localhost:${config.port}/v1/...`);
   console.log(`   ├─ Auth API:     http://localhost:${config.port}/app/generateAccessToken`);
   console.log(`   ├─ Active Trades: http://localhost:${config.port}/api/active-trades`);
   console.log(`   ├─ Closed Trades: http://localhost:${config.port}/api/closed-trades`);

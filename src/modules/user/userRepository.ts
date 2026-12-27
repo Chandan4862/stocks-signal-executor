@@ -13,6 +13,8 @@ export interface UserRow {
   dhan_client_id: string | null;
   dhan_credentials_enc: Buffer | null;
   dhan_credentials_iv: Buffer | null;
+  broker: string;
+  broker_account_id: string | null;
   status: "ONBOARDING" | "ACTIVE" | "PAUSED" | "SUSPENDED";
   trading_enabled: boolean;
   onboarded_at: Date | null;
@@ -77,8 +79,38 @@ export class UserRepository {
 
   async setDhanClientId(userId: number, clientId: string): Promise<void> {
     await this.pool.query(
-      "UPDATE users SET dhan_client_id = $1, updated_at = NOW() WHERE id = $2",
+      `UPDATE users
+       SET dhan_client_id = $1, broker = 'dhan', broker_account_id = $1, updated_at = NOW()
+       WHERE id = $2`,
       [clientId, userId],
+    );
+  }
+
+  async setBroker(userId: number, broker: string, accountId?: string | null): Promise<void> {
+    await this.pool.query(
+      `UPDATE users
+       SET broker = $1,
+           broker_account_id = COALESCE($2, broker_account_id),
+           dhan_client_id = CASE WHEN $1 = 'dhan' THEN COALESCE($2, dhan_client_id) ELSE dhan_client_id END,
+           updated_at = NOW()
+       WHERE id = $3`,
+      [broker, accountId ?? null, userId],
+    );
+  }
+
+  async clearBrokerCredentials(userId: number): Promise<void> {
+    await this.pool.query(
+      `UPDATE users
+       SET dhan_credentials_enc = NULL,
+           dhan_credentials_iv = NULL,
+           dhan_client_id = NULL,
+           broker_account_id = NULL,
+           trading_enabled = FALSE,
+           status = 'ONBOARDING',
+           onboarded_at = NULL,
+           updated_at = NOW()
+       WHERE id = $1`,
+      [userId],
     );
   }
 

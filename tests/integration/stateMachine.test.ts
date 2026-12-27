@@ -291,7 +291,7 @@ describe("State Machine Integration", () => {
        VALUES (5005, 'WIPRO', 'WIPRO', 'NSE', 'buy', 450, 20, 'ENTERED', '5555', 'FO_OLD', NOW() - INTERVAL '1 day')`,
     );
     // Mark as processed in idempotency
-    await store.pg.query(`INSERT INTO idempotency (action_key) VALUES ('buy:5005')`);
+    await store.pg.query(`INSERT INTO idempotency (action_key, user_id) VALUES ('buy:5005', 1)`);
 
     await store.pg.query(
       `INSERT INTO instrument_list_nse_eq (security_id, underlying_symbol, instrument_type, series, exch_id)

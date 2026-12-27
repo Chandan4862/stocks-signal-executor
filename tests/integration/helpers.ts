@@ -1,11 +1,8 @@
 /**
  * Shared helpers for integration tests.
  *
- * Provides: test config, MockDhanService, DB create/drop/clean utilities,
+ * Provides: test config, MockDhanService (BrokerPort), DB create/drop/clean utilities,
  * and a getTradeState helper.
- *
- * Usage:
- *   import { cfg, MockDhanService, createDefaultDhanState, ... } from "./helpers";
  */
 
 import { Client } from "pg";
@@ -13,8 +10,16 @@ import type { AppConfig } from "../../src/config/schema";
 import { StateStore } from "../../src/services/stateStore";
 import { AuditLogService } from "../../src/services/auditLogService";
 import { DhanService, PlaceOrderResponse } from "../../src/services/dhanService";
-
-// ─── Test Config ────────────────────────────────────────────────────────────
+import type {
+  BrokerHolding,
+  BrokerOrder,
+  BrokerPort,
+  BrokerPosition,
+  OrderResult,
+  PlaceEntryOrderParams,
+  PlaceMarketSellParams,
+} from "../../src/modules/broker/brokerPort";
+import { normalizeOrderStatus } from "../../src/modules/broker/normalize";
 
 export const TEST_DB = "stocks_executor_test";
 
@@ -35,8 +40,6 @@ export const cfg: AppConfig = {
   env: "test",
 } as any;
 
-// ─── Mock DhanService ───────────────────────────────────────────────────────
-
 export interface MockDhanState {
   foreverOrders: any[];
   regularOrders: any[];
@@ -46,7 +49,8 @@ export interface MockDhanState {
   cancelForeverOrderResult: () => any | Error;
 }
 
-export class MockDhanService extends DhanService {
+export class MockDhanService extends DhanService implements BrokerPort {
+  readonly broker = "dhan";
   public state: MockDhanState;
   public calls: { method: string; args: any[] }[] = [];
 
@@ -55,14 +59,69 @@ export class MockDhanService extends DhanService {
     this.state = dhanState;
   }
 
-  async getForeverOrders(): Promise<any[]> {
+  async resolveInstrument(symbol: string) {
+    const map: Record<string, string> = {
+      HDFCBANK: "1333",
+      INFY: "2222",
+      TCS: "3333",
+      RELIANCE: "4444",
+      WIPRO: "5555",
+      SBIN: "6666",
+      AXISBANK: "7777",
+      ITC: "8888",
+      TATASTEEL: "9999",
+      BHARTIARTL: "1010",
+      LT: "1111",
+      MARUTI: "1212",
+      BAJAJ: "1313",
+      EXPENSIVE: "9015",
+      NEWSTOCK: "9016",
+      NEWSTOCK2: "9017",
+    };
+    const tradingSymbol = symbol.toUpperCase();
+    return { instrumentId: map[tradingSymbol] ?? tradingSymbol, tradingSymbol };
+  }
+
+  async placeEntryOrder(params: PlaceEntryOrderParams): Promise<OrderResult> {
+    this.calls.push({ method: "placeForeverOrder", args: [params] });
+    const result = this.state.placeForeverOrderResult();
+    if (result instanceof Error) throw result;
+    return result as PlaceOrderResponse;
+  }
+
+  async cancelEntryOrder(orderId: string): Promise<void> {
+    this.calls.push({ method: "cancelForeverOrder", args: [orderId] });
+    const result = this.state.cancelForeverOrderResult();
+    if (result instanceof Error) throw result;
+  }
+
+  async getEntryOrders(): Promise<BrokerOrder[]> {
     this.calls.push({ method: "getForeverOrders", args: [] });
-    return this.state.foreverOrders;
+    return this.state.foreverOrders.map((o) => ({
+      orderId: String(o.orderId),
+      orderStatus: normalizeOrderStatus(o.orderStatus),
+      parentOrderId: String(o.orderId),
+    }));
   }
 
   async getOrders(): Promise<any[]> {
     this.calls.push({ method: "getOrders", args: [] });
-    return this.state.regularOrders;
+    return this.state.regularOrders.map((o) => ({
+      ...o,
+      orderId: String(o.orderId ?? o.algoId ?? ""),
+      orderStatus: normalizeOrderStatus(o.orderStatus),
+      parentOrderId: o.algoId != null ? String(o.algoId) : o.parentOrderId,
+      filledQty: o.filledQty,
+      averageTradedPrice: o.averageTradedPrice,
+      price: o.price,
+    }));
+  }
+
+  async placeMarketSell(params: PlaceMarketSellParams): Promise<OrderResult> {
+    this.calls.push({ method: "placeOrder", args: [params] });
+    const result = this.state.placeOrderResult();
+    if (result instanceof Error) throw result;
+    return result as PlaceOrderResponse;
   }
 
   async getHoldings(): Promise<any[]> {
@@ -70,29 +129,44 @@ export class MockDhanService extends DhanService {
     return this.state.holdings;
   }
 
+  async getForeverOrders(): Promise<any[]> {
+    return this.getEntryOrders();
+  }
+
   async placeForeverOrder(req: any): Promise<PlaceOrderResponse> {
-    this.calls.push({ method: "placeForeverOrder", args: [req] });
-    const result = this.state.placeForeverOrderResult();
-    if (result instanceof Error) throw result;
-    return result as PlaceOrderResponse;
+    return this.placeEntryOrder({
+      correlationId: req.correlationId ?? "buy00000",
+      instrumentId: req.securityId ?? req.instrumentId,
+      tradingSymbol: req.tradingSymbol ?? "TEST",
+      quantity: req.quantity,
+      price: req.price,
+      triggerPrice: req.triggerPrice,
+      triggerDirection: "UP",
+    });
   }
 
   async placeOrder(req: any): Promise<PlaceOrderResponse> {
-    this.calls.push({ method: "placeOrder", args: [req] });
-    const result = this.state.placeOrderResult();
-    if (result instanceof Error) throw result;
-    return result as PlaceOrderResponse;
+    return this.placeMarketSell({
+      correlationId: req.correlationId ?? "sell0000",
+      instrumentId: req.securityId ?? req.instrumentId,
+      tradingSymbol: req.tradingSymbol ?? "TEST",
+      quantity: req.quantity,
+    });
   }
 
   async cancelForeverOrder(orderId: string): Promise<any> {
-    this.calls.push({ method: "cancelForeverOrder", args: [orderId] });
-    const result = this.state.cancelForeverOrderResult();
-    if (result instanceof Error) throw result;
-    return result;
+    await this.cancelEntryOrder(orderId);
+    return { orderId, orderStatus: "CANCELLED" };
+  }
+
+  async getPositions(): Promise<BrokerPosition[]> {
+    return [];
+  }
+
+  async validateSession(): Promise<boolean> {
+    return true;
   }
 }
-
-// ─── Default Mock State ─────────────────────────────────────────────────────
 
 export function createDefaultDhanState(): MockDhanState {
   return {
@@ -111,8 +185,6 @@ export function createDefaultDhanState(): MockDhanState {
   };
 }
 
-// ─── DB Helpers ─────────────────────────────────────────────────────────────
-
 export async function createTestDb() {
   const adminPg = new Client({
     host: cfg.postgres.host,
@@ -123,7 +195,6 @@ export async function createTestDb() {
   });
   await adminPg.connect();
 
-  // Terminate lingering connections, then recreate
   await adminPg.query(
     `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`,
     [TEST_DB],
@@ -132,7 +203,6 @@ export async function createTestDb() {
   await adminPg.query(`CREATE DATABASE ${TEST_DB}`);
   await adminPg.end();
 
-  // Apply schema + migrations
   const schemaPg = new Client({
     host: cfg.postgres.host,
     port: cfg.postgres.port,

@@ -15,12 +15,12 @@ import type { Pool } from "pg";
 import type { AppConfig } from "../config/schema";
 import type { TradeMonitorJob, NotificationJob } from "../queues/jobs";
 import { QUEUE_NAMES } from "../queues/queueRegistry";
-import { DhanService } from "../services/dhanService";
 import { TradeMonitorService } from "../services/tradeMonitorService";
 import { AuditLogService } from "../services/auditLogService";
 import { IpWhitelistService } from "../services/ipWhitelistService";
 import { StateStore } from "../services/stateStore";
 import { UserRepository } from "../modules/user/userRepository";
+import { BrokerRegistry } from "../modules/broker/brokerRegistry";
 
 import type { Queue } from "bullmq";
 
@@ -42,8 +42,9 @@ export function createMonitorWorker(
         return { skipped: true, reason: "User not active" };
       }
 
-      if (!user.dhan_client_id) {
-        return { skipped: true, reason: "No Dhan client ID" };
+      const ready = BrokerRegistry.isReady(user);
+      if (!ready.ok) {
+        return { skipped: true, reason: ready.reason };
       }
 
       // 2. Get token
@@ -54,15 +55,15 @@ export function createMonitorWorker(
 
       // 3. Create user-scoped services
       const audit = new AuditLogService(pool, notificationQueue, userId);
-      const dhan = new DhanService({ ...cfg, dhan: { clientId: user.dhan_client_id } }, audit);
-      dhan.setToken(token);
+      const broker = BrokerRegistry.forUser({ user, token, audit, cfg, pool });
 
-      // 3.5. IP whitelist gate
-      const baseUrl = process.env.DHAN_API_BASE_URL
-        ? `${process.env.DHAN_API_BASE_URL}/v2`
-        : "https://api.dhan.co/v2";
-      const ipService = new IpWhitelistService(pool, connection, audit);
-      await ipService.assertOrdersAllowed(userId, token, baseUrl);
+      if (BrokerRegistry.resolveBrokerCode(user) === "dhan") {
+        const baseUrl = process.env.DHAN_API_BASE_URL
+          ? `${process.env.DHAN_API_BASE_URL}/v2`
+          : "https://api.dhan.co/v2";
+        const ipService = new IpWhitelistService(pool, connection, audit);
+        await ipService.assertOrdersAllowed(userId, token, baseUrl);
+      }
 
       const store = new StateStore(cfg);
       (store as any).pool = pool;
@@ -71,9 +72,9 @@ export function createMonitorWorker(
 
       // 4. Run the appropriate phase with userId for tenant isolation
       if (phase === "PENDING_ENTRIES") {
-        await monitorService.monitorPendingEntries(store, dhan, audit, userId);
+        await monitorService.monitorPendingEntries(store, broker, audit, userId);
       } else if (phase === "ENTERED_TRADES") {
-        await monitorService.monitorEnteredTrades(store, dhan, audit, userId);
+        await monitorService.monitorEnteredTrades(store, broker, audit, userId);
       }
 
       return { success: true, userId, phase };

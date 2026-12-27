@@ -200,8 +200,8 @@ export class PostbackService {
       const tradedPrice = price > 0 ? price : Number(trade.entry_price);
 
       await this.pg.query(
-        `UPDATE trades SET entry_price = $1 WHERE id = $2 AND state = '${TradeState.AWAITING_ENTRY}'`,
-        [tradedPrice, trade.id],
+        `UPDATE trades SET entry_price = $1 WHERE id = $2 AND user_id = $3 AND state = '${TradeState.AWAITING_ENTRY}'`,
+        [tradedPrice, trade.id, trade.user_id],
       );
 
       await audit.info(LifecycleEvents.BUY_PLACED, {
@@ -219,9 +219,10 @@ export class PostbackService {
           `OCO exit will be placed on next tick.`,
       );
     } else if (["CANCELLED", "REJECTED", "EXPIRED"].includes(orderStatus)) {
-      await this.pg.query(`UPDATE trades SET state = '${TradeState.CANCELLED}' WHERE id = $1`, [
-        trade.id,
-      ]);
+      await this.pg.query(
+        `UPDATE trades SET state = '${TradeState.CANCELLED}' WHERE id = $1 AND user_id = $2`,
+        [trade.id, trade.user_id],
+      );
 
       await audit.warn(LifecycleEvents.ERROR_OCCURRED, {
         id: trade.id,
@@ -264,8 +265,8 @@ export class PostbackService {
       const emoji = pnl >= 0 ? "🟢" : "🔴";
 
       await this.pg.query(
-        `UPDATE trades SET state = '${TradeState.CLOSED}', exited_at = NOW(), exit_price = $1 WHERE id = $2`,
-        [exitPrice, trade.id],
+        `UPDATE trades SET state = '${TradeState.CLOSED}', exited_at = NOW(), exit_price = $1 WHERE id = $2 AND user_id = $3`,
+        [exitPrice, trade.id, trade.user_id],
       );
 
       // Record PnL

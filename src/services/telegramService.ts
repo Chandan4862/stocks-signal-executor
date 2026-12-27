@@ -170,6 +170,9 @@ export class TelegramService {
     this.bot.command("setup_totp", (ctx) =>
       onboarding.handleSetupTotp(ctx as unknown as UserContext),
     );
+    this.bot.command("switch_broker", (ctx) =>
+      onboarding.handleSwitchBroker(ctx as unknown as UserContext),
+    );
 
     // Trading commands (multi-user)
     this.bot.command("enable", (ctx) => trading.handleEnable(ctx as unknown as UserContext));

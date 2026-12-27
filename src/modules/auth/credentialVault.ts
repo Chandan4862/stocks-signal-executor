@@ -11,8 +11,11 @@
 import crypto from "crypto";
 
 export interface BrokerCredentials {
+  broker?: string;
   pin?: string;
   totpSecret?: string;
+  apiKey?: string;
+  apiSecret?: string;
 }
 
 export class CredentialVault {

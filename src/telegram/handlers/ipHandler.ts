@@ -34,8 +34,16 @@ export class IpHandler {
     const user = ctx.state.user;
     if (!user) return;
 
+    if (String(user.broker || "dhan") !== "dhan") {
+      await ctx.reply(
+        `ℹ️ IP whitelist API sync is Dhan-only.\n` +
+          `For ${user.broker}, whitelist this server IP on the broker API dashboard.`,
+      );
+      return;
+    }
+
     if (!user.dhan_client_id) {
-      await ctx.reply("❌ No Dhan client ID configured. Send /setup_broker <id>");
+      await ctx.reply("❌ No Dhan client ID configured. Send /setup_broker dhan <id>");
       return;
     }
 
@@ -99,8 +107,16 @@ export class IpHandler {
     const user = ctx.state.user;
     if (!user) return;
 
+    if (String(user.broker || "dhan") !== "dhan") {
+      await ctx.reply(
+        `ℹ️ IP whitelist API sync is Dhan-only.\n` +
+          `For ${user.broker}, whitelist this server IP on the broker API dashboard.`,
+      );
+      return;
+    }
+
     if (!user.dhan_client_id) {
-      await ctx.reply("❌ No Dhan client ID configured. Send /setup_broker <id>");
+      await ctx.reply("❌ No Dhan client ID configured. Send /setup_broker dhan <id>");
       return;
     }
 

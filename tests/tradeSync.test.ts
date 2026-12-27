@@ -6,7 +6,7 @@ import { QuantityResolverService } from "../src/services/quantityResolverService
 import { TSLService } from "../src/services/tslService";
 import { AuditLogService } from "../src/services/auditLogService";
 import { StateStore } from "../src/services/stateStore";
-import { DhanService, PlaceOrderResponse } from "../src/services/dhanService";
+import type { BrokerPort, OrderResult, PlaceEntryOrderParams } from "../src/modules/broker/brokerPort";
 import { InstrumentLookupService } from "../src/services/instrumentLookupService";
 import { ConfigService } from "../src/services/configService";
 
@@ -27,15 +27,39 @@ const baseCfg = {
 } as any;
 
 // ─── DhanStub ───────────────────────────────────────────────────────────────
-class DhanStub extends DhanService {
+class DhanStub implements BrokerPort {
+  readonly broker = "dhan";
   public placedOrders: any[] = [];
 
-  async placeForeverOrder(req: any): Promise<PlaceOrderResponse> {
+  setToken(): void {}
+  async resolveInstrument(symbol: string) {
+    return { instrumentId: "3045", tradingSymbol: symbol.toUpperCase() };
+  }
+  async placeEntryOrder(req: PlaceEntryOrderParams): Promise<OrderResult> {
     this.placedOrders.push(req);
     return {
       orderId: `ORD_${req.correlationId || Date.now()}`,
       orderStatus: "PENDING",
     };
+  }
+  async cancelEntryOrder(): Promise<void> {}
+  async getEntryOrders() {
+    return [];
+  }
+  async getOrders() {
+    return [];
+  }
+  async placeMarketSell(): Promise<OrderResult> {
+    return { orderId: "SELL", orderStatus: "FILLED" };
+  }
+  async getHoldings() {
+    return [];
+  }
+  async getPositions() {
+    return [];
+  }
+  async validateSession() {
+    return true;
   }
 }
 
@@ -193,7 +217,7 @@ function createServices(
 ) {
   const configSvc = new ConfigServiceStub(configOverrides);
   const audit = new AuditLogService((store as any).pg);
-  const dhan = new DhanStub(baseCfg, {} as any, audit);
+  const dhan = new DhanStub();
   const qtyResolver = new QuantityResolverService();
   const tsl = new TSLService(configSvc.tsl);
   const instrumentLookup = new InstrumentLookupService((store as any).pg);
@@ -445,15 +469,10 @@ describe("runBuyAndInitialSl — cap enforcement (Postgres-only)", () => {
     );
 
     const order = dhan.placedOrders[0];
-    expect(order.dhanClientId).toBe("TEST_CLIENT");
-    expect(order.orderFlag).toBe("SINGLE");
-    expect(order.transactionType).toBe("BUY");
-    expect(order.exchangeSegment).toBe("NSE_EQ");
-    expect(order.productType).toBe("CNC");
-    expect(order.orderType).toBe("LIMIT");
-    expect(order.validity).toBe("DAY");
-    expect(order.securityId).toBe("3045");
+    expect(order.instrumentId).toBe("3045");
+    expect(order.tradingSymbol).toBe("SBIN");
     expect(order.triggerPrice).toBe(510);
+    expect(order.triggerDirection).toBe("UP");
     expect(order.price).toBe(Number((510 * 1.005).toFixed(1)));
   });
 
