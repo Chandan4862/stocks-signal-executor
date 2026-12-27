@@ -30,6 +30,7 @@ import { ConfigService } from "./configService";
 import { TelegramService } from "./telegramService";
 import { LifecycleEvents } from "../enums/trade";
 import { UserRepository } from "../modules/user/userRepository";
+import { runWithLogContext } from "./logger";
 import { QUEUE_NAMES, type QueueName } from "../queues/queueRegistry";
 import {
   makeJobId,
@@ -227,25 +228,27 @@ export class Scheduler {
     let enqueued = 0;
 
     for (const user of users) {
-      // Check if user has a valid token in Redis
-      const hasToken = await this.redis.exists(`token:${user.id}`);
-      if (!hasToken) continue;
+      await runWithLogContext({ userId: user.id }, async () => {
+        // Check if user has a valid token in Redis
+        const hasToken = await this.redis.exists(`token:${user.id}`);
+        if (!hasToken) return;
 
-      for (const signal of actives) {
-        const jobId = makeJobId(["exec", user.id, signal.id, todayKey()]);
-        await execQueue.add(
-          "trade-entry",
-          {
-            userId: user.id,
-            phase: "ENTRY",
-            signal,
-            traceId,
-            enqueuedAt: new Date().toISOString(),
-          } as TradeExecutionJob,
-          { jobId },
-        );
-        enqueued++;
-      }
+        for (const signal of actives) {
+          const jobId = makeJobId(["exec", user.id, signal.id, todayKey()]);
+          await execQueue.add(
+            "trade-entry",
+            {
+              userId: user.id,
+              phase: "ENTRY",
+              signal,
+              traceId,
+              enqueuedAt: new Date().toISOString(),
+            } as TradeExecutionJob,
+            { jobId },
+          );
+          enqueued++;
+        }
+      });
     }
 
     await audit.info(LifecycleEvents.DHAN_API_CALL, {
@@ -273,20 +276,22 @@ export class Scheduler {
     const traceId = `mon-${phase}-${todayKey()}-${timeSlot}`;
 
     for (const user of users) {
-      const hasToken = await this.redis.exists(`token:${user.id}`);
-      if (!hasToken) continue;
+      await runWithLogContext({ userId: user.id }, async () => {
+        const hasToken = await this.redis.exists(`token:${user.id}`);
+        if (!hasToken) return;
 
-      const jobId = makeJobId(["monitor", user.id, phase, todayKey(), timeSlot]);
-      await monitorQueue.add(
-        "monitor",
-        {
-          userId: user.id,
-          phase,
-          traceId,
-          enqueuedAt: new Date().toISOString(),
-        } as TradeMonitorJob,
-        { jobId },
-      );
+        const jobId = makeJobId(["monitor", user.id, phase, todayKey(), timeSlot]);
+        await monitorQueue.add(
+          "monitor",
+          {
+            userId: user.id,
+            phase,
+            traceId,
+            enqueuedAt: new Date().toISOString(),
+          } as TradeMonitorJob,
+          { jobId },
+        );
+      });
     }
 
     console.log(`  📤 Enqueued ${phase} monitor jobs for ${users.length} users`);
@@ -315,21 +320,23 @@ export class Scheduler {
     const traceId = `closed-${todayKey()}-${Date.now()}`;
 
     for (const user of users) {
-      const hasToken = await this.redis.exists(`token:${user.id}`);
-      if (!hasToken) continue;
+      await runWithLogContext({ userId: user.id }, async () => {
+        const hasToken = await this.redis.exists(`token:${user.id}`);
+        if (!hasToken) return;
 
-      const jobId = makeJobId(["recon-closed", user.id, todayKey()]);
-      await reconQueue.add(
-        "closed-trades",
-        {
-          userId: user.id,
-          phase: "CLOSED_TRADES",
-          closedSignals: closed,
-          traceId,
-          enqueuedAt: new Date().toISOString(),
-        } as ReconciliationJob,
-        { jobId },
-      );
+        const jobId = makeJobId(["recon-closed", user.id, todayKey()]);
+        await reconQueue.add(
+          "closed-trades",
+          {
+            userId: user.id,
+            phase: "CLOSED_TRADES",
+            closedSignals: closed,
+            traceId,
+            enqueuedAt: new Date().toISOString(),
+          } as ReconciliationJob,
+          { jobId },
+        );
+      });
     }
   }
 
@@ -348,20 +355,22 @@ export class Scheduler {
     const traceId = `recon-${phase}-${todayKey()}-${Date.now()}`;
 
     for (const user of users) {
-      const hasToken = await this.redis.exists(`token:${user.id}`);
-      if (!hasToken) continue;
+      await runWithLogContext({ userId: user.id }, async () => {
+        const hasToken = await this.redis.exists(`token:${user.id}`);
+        if (!hasToken) return;
 
-      const jobId = makeJobId(["recon", user.id, phase, todayKey()]);
-      await reconQueue.add(
-        "reconciliation",
-        {
-          userId: user.id,
-          phase,
-          traceId,
-          enqueuedAt: new Date().toISOString(),
-        } as ReconciliationJob,
-        { jobId },
-      );
+        const jobId = makeJobId(["recon", user.id, phase, todayKey()]);
+        await reconQueue.add(
+          "reconciliation",
+          {
+            userId: user.id,
+            phase,
+            traceId,
+            enqueuedAt: new Date().toISOString(),
+          } as ReconciliationJob,
+          { jobId },
+        );
+      });
     }
   }
 
@@ -387,20 +396,22 @@ export class Scheduler {
     const traceId = `token-${todayKey()}`;
 
     for (const user of users) {
-      // Renew for users with stored broker credentials
-      if (!user.dhan_credentials_enc) continue;
+      await runWithLogContext({ userId: user.id }, async () => {
+        // Renew for users with stored broker credentials
+        if (!user.dhan_credentials_enc) return;
 
-      const jobId = makeJobId(["token-renew", user.id, todayKey()]);
-      await tokenQueue.add(
-        "proactive-renew",
-        {
-          userId: user.id,
-          action: "GENERATE_TOTP",
-          traceId,
-          enqueuedAt: new Date().toISOString(),
-        } as TokenRenewalJob,
-        { jobId },
-      );
+        const jobId = makeJobId(["token-renew", user.id, todayKey()]);
+        await tokenQueue.add(
+          "proactive-renew",
+          {
+            userId: user.id,
+            action: "GENERATE_TOTP",
+            traceId,
+            enqueuedAt: new Date().toISOString(),
+          } as TokenRenewalJob,
+          { jobId },
+        );
+      });
     }
   }
 

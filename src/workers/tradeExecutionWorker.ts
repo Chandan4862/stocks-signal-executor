@@ -23,6 +23,7 @@ import { StateStore } from "../services/stateStore";
 import { ConfigService } from "../services/configService";
 import { UserRepository } from "../modules/user/userRepository";
 import { BrokerRegistry } from "../modules/broker/brokerRegistry";
+import { runWithLogContext } from "../services/logger";
 
 export function createTradeExecutionWorker(
   connection: Redis,
@@ -32,73 +33,74 @@ export function createTradeExecutionWorker(
 ): Worker<TradeExecutionJob> {
   const worker = new Worker<TradeExecutionJob>(
     QUEUE_NAMES.TRADE_EXECUTION,
-    async (job: Job<TradeExecutionJob>) => {
-      const { userId, signal, traceId } = job.data;
+    async (job: Job<TradeExecutionJob>) =>
+      runWithLogContext({ userId: job.data.userId }, async () => {
+        const { userId, signal, traceId } = job.data;
 
-      // 1. Load user
-      const userRepo = new UserRepository(pool);
-      const user = await userRepo.findById(userId);
-      if (!user || user.status !== "ACTIVE" || !user.trading_enabled) {
-        return { skipped: true, reason: "User not active or trading disabled" };
-      }
+        // 1. Load user
+        const userRepo = new UserRepository(pool);
+        const user = await userRepo.findById(userId);
+        if (!user || user.status !== "ACTIVE" || !user.trading_enabled) {
+          return { skipped: true, reason: "User not active or trading disabled" };
+        }
 
-      const ready = BrokerRegistry.isReady(user);
-      if (!ready.ok) {
-        return { skipped: true, reason: ready.reason };
-      }
+        const ready = BrokerRegistry.isReady(user);
+        if (!ready.ok) {
+          return { skipped: true, reason: ready.reason };
+        }
 
-      // 2. Get user's token from Redis
-      const token = await connection.get(`token:${userId}`);
-      if (!token) {
-        return { skipped: true, reason: "No valid token available" };
-      }
+        // 2. Get user's token from Redis
+        const token = await connection.get(`token:${userId}`);
+        if (!token) {
+          return { skipped: true, reason: "No valid token available" };
+        }
 
-      // 3. Create user-scoped services
-      const audit = new AuditLogService(pool, notificationQueue, userId);
-      const broker = BrokerRegistry.forUser({ user, token, audit, cfg, pool });
+        // 3. Create user-scoped services
+        const audit = new AuditLogService(pool, notificationQueue, userId);
+        const broker = BrokerRegistry.forUser({ user, token, audit, cfg, pool });
 
-      // 3.5. IP whitelist gate — Dhan only
-      if (BrokerRegistry.resolveBrokerCode(user) === "dhan") {
-        const baseUrl = process.env.DHAN_API_BASE_URL
-          ? `${process.env.DHAN_API_BASE_URL}/v2`
-          : `https://api.dhan.co/v2`;
-        const ipService = new IpWhitelistService(pool, connection, audit);
-        await ipService.assertOrdersAllowed(userId, token, baseUrl);
-      }
+        // 3.5. IP whitelist gate — Dhan only
+        if (BrokerRegistry.resolveBrokerCode(user) === "dhan") {
+          const baseUrl = process.env.DHAN_API_BASE_URL
+            ? `${process.env.DHAN_API_BASE_URL}/v2`
+            : `https://api.dhan.co/v2`;
+          const ipService = new IpWhitelistService(pool, connection, audit);
+          await ipService.assertOrdersAllowed(userId, token, baseUrl);
+        }
 
-      // 4. Create a user-scoped StateStore wrapper
-      const store = new StateStore(cfg);
-      // Override pool with the shared pool
-      (store as any).pool = pool;
+        // 4. Create a user-scoped StateStore wrapper
+        const store = new StateStore(cfg);
+        // Override pool with the shared pool
+        (store as any).pool = pool;
 
-      // 5. Load user's config
-      const configSvc = new ConfigService(pool);
-      await configSvc.loadForUser(userId);
+        // 5. Load user's config
+        const configSvc = new ConfigService(pool);
+        await configSvc.loadForUser(userId);
 
-      // 6. Create remaining services
-      const entryService = new TradeEntryService(cfg);
-      const { QuantityResolverService } = await import("../services/quantityResolverService");
-      const { TSLService } = await import("../services/tslService");
-      const { InstrumentLookupService } = await import("../services/instrumentLookupService");
-      const qtyResolver = new QuantityResolverService();
-      const tsl = new TSLService(configSvc.tsl);
-      const instrumentLookup = new InstrumentLookupService(pool);
+        // 6. Create remaining services
+        const entryService = new TradeEntryService(cfg);
+        const { QuantityResolverService } = await import("../services/quantityResolverService");
+        const { TSLService } = await import("../services/tslService");
+        const { InstrumentLookupService } = await import("../services/instrumentLookupService");
+        const qtyResolver = new QuantityResolverService();
+        const tsl = new TSLService(configSvc.tsl);
+        const instrumentLookup = new InstrumentLookupService(pool);
 
-      // 7. Run trade entry for this single signal + user
-      await entryService.runBuyAndInitialSl(
-        store,
-        broker,
-        qtyResolver,
-        tsl,
-        audit,
-        instrumentLookup,
-        [signal],
-        configSvc,
-        userId,
-      );
+        // 7. Run trade entry for this single signal + user
+        await entryService.runBuyAndInitialSl(
+          store,
+          broker,
+          qtyResolver,
+          tsl,
+          audit,
+          instrumentLookup,
+          [signal],
+          configSvc,
+          userId,
+        );
 
-      return { success: true, userId, symbol: signal.sc_symbol };
-    },
+        return { success: true, userId, symbol: signal.sc_symbol };
+      }),
     {
       connection,
       concurrency: 5,
@@ -114,28 +116,30 @@ export function createTradeExecutionWorker(
   // Error handler — enqueue DLQ notification
   worker.on("failed", async (job, err) => {
     if (job && err && job.attemptsMade >= (job.opts.attempts ?? 3)) {
-      console.error(
-        `[TradeExecWorker] Job ${job.id} permanently failed after ${job.attemptsMade} attempts:`,
-        err.message,
-      );
+      await runWithLogContext({ userId: job.data.userId }, async () => {
+        console.error(
+          `[TradeExecWorker] Job ${job.id} permanently failed after ${job.attemptsMade} attempts:`,
+          err.message,
+        );
 
-      try {
-        await notificationQueue.add("dlq-alert", {
-          userId: job.data.userId,
-          traceId: job.data.traceId,
-          enqueuedAt: new Date().toISOString(),
-          text:
-            `🚨 Trade execution failed permanently\n` +
-            `User: #${job.data.userId}\n` +
-            `Symbol: ${job.data.signal?.sc_symbol ?? "unknown"}\n` +
-            `Error: ${err.message}\n` +
-            `Attempts: ${job.attemptsMade}\n` +
-            `Manual review required.`,
-          channel: "ops",
-        });
-      } catch {
-        // Don't let notification failure propagate
-      }
+        try {
+          await notificationQueue.add("dlq-alert", {
+            userId: job.data.userId,
+            traceId: job.data.traceId,
+            enqueuedAt: new Date().toISOString(),
+            text:
+              `🚨 Trade execution failed permanently\n` +
+              `User: #${job.data.userId}\n` +
+              `Symbol: ${job.data.signal?.sc_symbol ?? "unknown"}\n` +
+              `Error: ${err.message}\n` +
+              `Attempts: ${job.attemptsMade}\n` +
+              `Manual review required.`,
+            channel: "ops",
+          });
+        } catch {
+          // Don't let notification failure propagate
+        }
+      });
     }
   });
 

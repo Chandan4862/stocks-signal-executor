@@ -42,6 +42,14 @@ export const AppConfigSchema = z.object({
   }),
   masterEncryptionKey: z.string().min(32), // AES-256 key for credential vault
   postbackPort: z.number().int().positive().optional(),
+  logging: z
+    .object({
+      dir: z.string().min(1).default("logs"),
+      retentionDays: z.number().int().positive().default(7),
+      toConsole: z.boolean().default(true),
+      level: z.string().min(1).default("info"),
+    })
+    .default({}),
   env: z.enum(["development", "production", "test"]).default("development"),
 });
 

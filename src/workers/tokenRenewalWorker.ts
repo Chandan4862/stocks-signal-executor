@@ -18,6 +18,7 @@ import { QUEUE_NAMES } from "../queues/queueRegistry";
 import { UserRepository } from "../modules/user/userRepository";
 import { CredentialVault } from "../modules/auth/credentialVault";
 import { BrokerRegistry } from "../modules/broker/brokerRegistry";
+import { runWithLogContext } from "../services/logger";
 
 const TOKEN_TTL = 86400; // 24 hours
 
@@ -60,72 +61,83 @@ export function createTokenRenewalWorker(
 
   const worker = new Worker<TokenRenewalJob>(
     QUEUE_NAMES.TOKEN_RENEWAL,
-    async (job: Job<TokenRenewalJob>) => {
-      const { userId, action } = job.data;
-      const userRepo = new UserRepository(pool);
-      const user = await userRepo.findById(userId);
-      if (!user) {
-        return { skipped: true, reason: "User not found" };
-      }
-
-      const session = BrokerRegistry.sessionFor(user, vault);
-
-      if (action === "VALIDATE") {
-        const token = await connection.get(`token:${userId}`);
-        if (!token) {
-          return { valid: false, reason: "No token in Redis" };
-        }
-        const valid = await session.validateSession(token);
-        return valid ? { valid: true } : { valid: false, reason: "Token validation failed" };
-      }
-
-      if (action === "GENERATE_TOTP") {
-        const result = await session.ensureSession(user);
-        if (result.status === "user_action_required") {
-          await alertTokenFailure(notificationQueue, userId, result.hint);
-          return { skipped: true, reason: result.hint, action: result.action };
+    async (job: Job<TokenRenewalJob>) =>
+      runWithLogContext({ userId: job.data.userId }, async () => {
+        const { userId, action } = job.data;
+        const userRepo = new UserRepository(pool);
+        const user = await userRepo.findById(userId);
+        if (!user) {
+          return { skipped: true, reason: "User not found" };
         }
 
-        await connection.set(`token:${userId}`, result.token, "EX", ttlSeconds(result.expiresAt));
-        console.log(
-          `[TokenWorker] Generated token for user ${userId} via ${session.sessionMode}` +
-            ` (expires: ${result.expiresAt?.toISOString() ?? "~24h"})`,
-        );
-        return { success: true, expiryTime: result.expiresAt?.toISOString() };
-      }
+        const session = BrokerRegistry.sessionFor(user, vault);
 
-      if (action === "PROACTIVE_RENEW") {
-        const currentToken = await connection.get(`token:${userId}`);
-        if (!currentToken) {
-          return { skipped: true, reason: "No current token to renew" };
+        if (action === "VALIDATE") {
+          const token = await connection.get(`token:${userId}`);
+          if (!token) {
+            return { valid: false, reason: "No token in Redis" };
+          }
+          const valid = await session.validateSession(token);
+          return valid ? { valid: true } : { valid: false, reason: "Token validation failed" };
         }
 
-        try {
-          if (!session.renewSession) {
-            const result = await session.ensureSession(user);
+        if (action === "GENERATE_TOTP") {
+          const result = await session.ensureSession(user);
+          if (result.status === "user_action_required") {
+            await alertTokenFailure(notificationQueue, userId, result.hint);
+            return { skipped: true, reason: result.hint, action: result.action };
+          }
+
+          await connection.set(`token:${userId}`, result.token, "EX", ttlSeconds(result.expiresAt));
+          console.log(
+            `[TokenWorker] Generated token for user ${userId} via ${session.sessionMode}` +
+              ` (expires: ${result.expiresAt?.toISOString() ?? "~24h"})`,
+          );
+          return { success: true, expiryTime: result.expiresAt?.toISOString() };
+        }
+
+        if (action === "PROACTIVE_RENEW") {
+          const currentToken = await connection.get(`token:${userId}`);
+          if (!currentToken) {
+            return { skipped: true, reason: "No current token to renew" };
+          }
+
+          try {
+            if (!session.renewSession) {
+              const result = await session.ensureSession(user);
+              if (result.status !== "ready") {
+                await alertTokenFailure(notificationQueue, userId, result.hint);
+                return { error: true, reason: result.hint };
+              }
+              await connection.set(
+                `token:${userId}`,
+                result.token,
+                "EX",
+                ttlSeconds(result.expiresAt),
+              );
+              return { success: true, expiryTime: result.expiresAt?.toISOString() };
+            }
+
+            const result = await session.renewSession(currentToken, user);
             if (result.status !== "ready") {
               await alertTokenFailure(notificationQueue, userId, result.hint);
               return { error: true, reason: result.hint };
             }
-            await connection.set(`token:${userId}`, result.token, "EX", ttlSeconds(result.expiresAt));
+            await connection.set(
+              `token:${userId}`,
+              result.token,
+              "EX",
+              ttlSeconds(result.expiresAt),
+            );
             return { success: true, expiryTime: result.expiresAt?.toISOString() };
+          } catch (err: any) {
+            await alertTokenFailure(notificationQueue, userId, `Renewal failed: ${err?.message}`);
+            return { error: true, reason: `Renewal failed: ${err?.message}`, fallbackNeeded: true };
           }
-
-          const result = await session.renewSession(currentToken, user);
-          if (result.status !== "ready") {
-            await alertTokenFailure(notificationQueue, userId, result.hint);
-            return { error: true, reason: result.hint };
-          }
-          await connection.set(`token:${userId}`, result.token, "EX", ttlSeconds(result.expiresAt));
-          return { success: true, expiryTime: result.expiresAt?.toISOString() };
-        } catch (err: any) {
-          await alertTokenFailure(notificationQueue, userId, `Renewal failed: ${err?.message}`);
-          return { error: true, reason: `Renewal failed: ${err?.message}`, fallbackNeeded: true };
         }
-      }
 
-      return { skipped: true, reason: `Unknown action: ${action}` };
-    },
+        return { skipped: true, reason: `Unknown action: ${action}` };
+      }),
     {
       connection,
       concurrency: 2,
@@ -137,13 +149,15 @@ export function createTokenRenewalWorker(
   );
 
   worker.on("failed", (job, err) => {
-    console.error(
-      `[TokenWorker] Job ${job?.id} failed (attempt ${job?.attemptsMade}):`,
-      err.message,
-    );
-    if (job && err && job.attemptsMade >= (job.opts.attempts ?? 3)) {
-      void alertTokenFailure(notificationQueue, job.data.userId, err.message);
-    }
+    runWithLogContext({ userId: job?.data.userId }, () => {
+      console.error(
+        `[TokenWorker] Job ${job?.id} failed (attempt ${job?.attemptsMade}):`,
+        err.message,
+      );
+      if (job && err && job.attemptsMade >= (job.opts.attempts ?? 3)) {
+        void alertTokenFailure(notificationQueue, job.data.userId, err.message);
+      }
+    });
   });
 
   return worker;

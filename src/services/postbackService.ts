@@ -16,6 +16,7 @@
 import http from "http";
 import type { Client } from "pg";
 import { AuditLogService } from "./auditLogService";
+import { runWithLogContext } from "./logger";
 import { LifecycleEvents, TradeState } from "../enums/trade";
 
 export interface PostbackPayload {
@@ -169,14 +170,18 @@ export class PostbackService {
     const trade = tradeRes.rows[0];
     const isBuyOrder = String(trade.buy_order_id) === String(orderId);
     const isExitOrder = String(trade.exit_order_id) === String(orderId);
-    const audit = trade.user_id ? this.audit.forUser(Number(trade.user_id)) : this.audit;
+    const userId = trade.user_id ? Number(trade.user_id) : undefined;
 
-    // 4. Process based on which order matched
-    if (isBuyOrder) {
-      await this.handleBuyOrderUpdate(trade, payload, audit);
-    } else if (isExitOrder) {
-      await this.handleExitOrderUpdate(trade, payload, audit);
-    }
+    await runWithLogContext({ userId }, async () => {
+      const audit = userId ? this.audit.forUser(userId) : this.audit;
+
+      // 4. Process based on which order matched
+      if (isBuyOrder) {
+        await this.handleBuyOrderUpdate(trade, payload, audit);
+      } else if (isExitOrder) {
+        await this.handleExitOrderUpdate(trade, payload, audit);
+      }
+    });
   }
 
   /* ------------------------------------------------------------------ */

@@ -23,6 +23,7 @@ services:
       REDIS_PORT: 6379
       MASTER_ENCRYPTION_KEY: ${MASTER_ENCRYPTION_KEY:-dev-master-key-32-chars-minimum!!}
       POLLING_INTERVAL_MS: ${POLLING_INTERVAL_MS:-15000}
+      TZ: Asia/Kolkata
       DATABASE_URL: postgres://${PG_USER:-postgres}:${PG_PASSWORD:-postgres}@stock_postgres:5432/${PG_DATABASE:-stocks_executor_dev}
       # Mock server integration (comment out for production)
       DHAN_API_BASE_URL: http://stock_mock:4000
@@ -33,6 +34,7 @@ services:
     volumes:
       - .:/app
       - node_modules:/app/node_modules
+      - ./logs:/app/logs
     command: ["sh", "-lc", "[ -d node_modules ] || npm ci; npm run migrate:up && npm run dev:watch"]
     depends_on:
       stock_postgres:
@@ -59,6 +61,7 @@ services:
       REDIS_HOST: stock_redis
       REDIS_PORT: 6379
       MASTER_ENCRYPTION_KEY: ${MASTER_ENCRYPTION_KEY:-dev-master-key-32-chars-minimum!!}
+      TZ: Asia/Kolkata
       # Mock server integration (comment out for production)
       DHAN_API_BASE_URL: http://stock_mock:4000
       DHAN_AUTH_BASE_URL: http://stock_mock:4000
@@ -66,6 +69,7 @@ services:
     volumes:
       - .:/app
       - node_modules:/app/node_modules
+      - ./logs:/app/logs
     command:
       [
         "sh",

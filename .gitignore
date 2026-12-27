@@ -8,3 +8,4 @@ backups/
 *.key
 *.pub
 mock-server/node_modules/
+logs/

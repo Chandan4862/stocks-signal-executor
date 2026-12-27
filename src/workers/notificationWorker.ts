@@ -15,6 +15,7 @@ import type { Pool } from "pg";
 import type { NotificationJob } from "../queues/jobs";
 import { QUEUE_NAMES } from "../queues/queueRegistry";
 import { UserRepository } from "../modules/user/userRepository";
+import { runWithLogContext } from "../services/logger";
 
 export interface TelegramSender {
   sendMessage(chatId: string, text: string, parseMode?: string): Promise<void>;
@@ -29,41 +30,42 @@ export function createNotificationWorker(
 ): Worker<NotificationJob> {
   const worker = new Worker<NotificationJob>(
     QUEUE_NAMES.NOTIFICATION,
-    async (job: Job<NotificationJob>) => {
-      const { userId, chatId, text, parseMode, channel } = job.data;
+    async (job: Job<NotificationJob>) =>
+      runWithLogContext({ userId: job.data.userId }, async () => {
+        const { userId, chatId, text, parseMode, channel } = job.data;
 
-      // Resolve chatId: explicit override wins
-      let targetChatId = chatId;
+        // Resolve chatId: explicit override wins
+        let targetChatId = chatId;
 
-      if (!targetChatId) {
-        switch (channel) {
-          case "logger":
-            targetChatId = loggerChatId;
-            break;
-
-          case "ops":
-            targetChatId = opsChatId || loggerChatId;
-            break;
-
-          case "user":
-          default:
-            if (userId) {
-              const userRepo = new UserRepository(pool);
-              const user = await userRepo.findById(userId);
-              targetChatId = user?.telegram_chat_id ?? loggerChatId;
-            } else {
+        if (!targetChatId) {
+          switch (channel) {
+            case "logger":
               targetChatId = loggerChatId;
-            }
+              break;
+
+            case "ops":
+              targetChatId = opsChatId || loggerChatId;
+              break;
+
+            case "user":
+            default:
+              if (userId) {
+                const userRepo = new UserRepository(pool);
+                const user = await userRepo.findById(userId);
+                targetChatId = user?.telegram_chat_id ?? loggerChatId;
+              } else {
+                targetChatId = loggerChatId;
+              }
+          }
         }
-      }
 
-      if (!targetChatId) {
-        throw new Error(`No chat ID resolvable for notification job ${job.id}`);
-      }
-      await telegramSender.sendMessage(targetChatId, text, parseMode);
+        if (!targetChatId) {
+          throw new Error(`No chat ID resolvable for notification job ${job.id}`);
+        }
+        await telegramSender.sendMessage(targetChatId, text, parseMode);
 
-      return { sent: true, chatId: targetChatId, channel };
-    },
+        return { sent: true, chatId: targetChatId, channel };
+      }),
     {
       connection,
       concurrency: 5,
@@ -75,10 +77,12 @@ export function createNotificationWorker(
   );
 
   worker.on("failed", (job, err) => {
-    console.error(
-      `[NotifWorker] Job ${job?.id} failed (attempt ${job?.attemptsMade}):`,
-      err.message,
-    );
+    runWithLogContext({ userId: job?.data.userId }, () => {
+      console.error(
+        `[NotifWorker] Job ${job?.id} failed (attempt ${job?.attemptsMade}):`,
+        err.message,
+      );
+    });
   });
 
   return worker;
