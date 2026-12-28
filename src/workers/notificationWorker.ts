@@ -15,7 +15,7 @@ import type { Pool } from "pg";
 import type { NotificationJob } from "../queues/jobs";
 import { QUEUE_NAMES } from "../queues/queueRegistry";
 import { UserRepository } from "../modules/user/userRepository";
-import { logError, runWithLogContext } from "../services/logger";
+import { jobLogContext, logError, logInfo, runWithLogContext } from "../services/logger";
 
 export interface TelegramSender {
   sendMessage(chatId: string, text: string, parseMode?: string): Promise<void>;
@@ -31,7 +31,7 @@ export function createNotificationWorker(
   const worker = new Worker<NotificationJob>(
     QUEUE_NAMES.NOTIFICATION,
     async (job: Job<NotificationJob>) =>
-      runWithLogContext({ userId: job.data.userId }, async () => {
+      runWithLogContext(jobLogContext(job), async () => {
         const { userId, chatId, text, parseMode, channel } = job.data;
 
         // Resolve chatId: explicit override wins
@@ -63,6 +63,7 @@ export function createNotificationWorker(
           throw new Error(`No chat ID resolvable for notification job ${job.id}`);
         }
         await telegramSender.sendMessage(targetChatId, text, parseMode);
+        logInfo(`NOTIFY_SENT channel=${channel}`);
 
         return { sent: true, chatId: targetChatId, channel };
       }),
@@ -77,7 +78,7 @@ export function createNotificationWorker(
   );
 
   worker.on("failed", (job, err) => {
-    runWithLogContext({ userId: job?.data.userId }, () => {
+    runWithLogContext(job ? jobLogContext(job) : {}, () => {
       logError(`[NotifWorker] Job ${job?.id} failed (attempt ${job?.attemptsMade}):`, err.message);
     });
   });

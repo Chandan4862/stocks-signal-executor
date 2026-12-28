@@ -50,10 +50,12 @@ export class TradeHelpers {
 
     await audit.info(LifecycleEvents.BUY_PLACED, {
       id: tradeRow.id,
+      symbol: tradeRow.symbol,
       source,
       message: "Entry confirmed. Trade is now ENTERED.",
       entryPrice,
       quantity,
+      state: "ENTERED",
     });
 
     await audit.notify(

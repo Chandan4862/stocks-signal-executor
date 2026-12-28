@@ -21,7 +21,7 @@ import type { AppConfig } from "../../config/schema";
 import { DateTime } from "luxon";
 import { BrokerRegistry } from "../../modules/broker/brokerRegistry";
 import { mintAndStoreSessionToken } from "../../modules/broker/sessionToken";
-import { logWarn } from "../../services/logger";
+import { logInfo, logWarn, runWithLogContext } from "../../services/logger";
 import type { CredentialVault } from "../../modules/auth/credentialVault";
 
 export class TradingHandler {
@@ -86,7 +86,7 @@ export class TradingHandler {
         const baseUrl = process.env.DHAN_API_BASE_URL
           ? `${process.env.DHAN_API_BASE_URL}/v2`
           : "https://api.dhan.co/v2";
-        const audit = new AuditLogService(this.pool, null, user.id);
+        const audit = new AuditLogService(null, user.id);
         const ipService = new IpWhitelistService(this.pool, this.redis, audit);
         const result = await ipService.syncUserIp(user.id, user.dhan_client_id, token, baseUrl);
 
@@ -191,12 +191,14 @@ export class TradingHandler {
       const actives = await tradeSync.fetchActiveTrades();
 
       if (!actives || actives.length === 0) {
+        logInfo("APP_EVENT action=/trade message=no_active_signals");
         await ctx.reply("ℹ️ No active signals found.");
         return;
       }
 
       const traceId = `manual-trade-${user.id}-${Date.now()}`;
       let enqueued = 0;
+      logInfo(`APP_EVENT action=/trade message=started signals=${actives.length}`);
 
       for (const signal of actives) {
         //Math.random().toString(36).substring(2, 10)
@@ -208,25 +210,32 @@ export class TradingHandler {
           "manual",
           Math.random().toString(36).substring(2, 10),
         ]);
-        await execQueue.add(
-          "trade-entry",
-          {
-            userId: user.id,
-            phase: "ENTRY",
-            signal,
-            traceId,
-            enqueuedAt: new Date().toISOString(),
-          } as TradeExecutionJob,
-          { jobId },
+        await runWithLogContext(
+          { traceId, jobId, tradeId: signal.id, symbol: signal.sc_symbol },
+          async () => {
+            await execQueue.add(
+              "trade-entry",
+              {
+                userId: user.id,
+                phase: "ENTRY",
+                signal,
+                traceId,
+                enqueuedAt: new Date().toISOString(),
+              } as TradeExecutionJob,
+              { jobId },
+            );
+          },
         );
         enqueued++;
       }
 
+      logInfo(`APP_EVENT action=/trade enqueued=${enqueued} traceId=${traceId}`);
       await ctx.reply(
         `✅ Enqueued ${enqueued} trade execution job(s) for ${actives.length} signal(s).\n` +
           `Worker will process shortly.`,
       );
     } catch (err: any) {
+      logWarn(`/trade failed: ${err?.message ?? "unknown"}`);
       await ctx.reply(`❌ Trade scan error: ${err?.message ?? "unknown"}`);
     }
   }
@@ -253,6 +262,7 @@ export class TradingHandler {
 
     const timeSlot = DateTime.now().setZone("Asia/Kolkata").toFormat("HHmm");
     const traceId = `manual-monitor-${user.id}-${Date.now()}`;
+    logInfo(`APP_EVENT action=/monitor traceId=${traceId}`);
 
     await monitorQueue.add(
       "manual-pending",
@@ -300,6 +310,7 @@ export class TradingHandler {
     }
 
     const traceId = `manual-recon-${user.id}-${Date.now()}`;
+    logInfo(`APP_EVENT action=/reconcile traceId=${traceId}`);
     const jobId = makeJobId(["recon", user.id, "POSITION_RECONCILE", todayKey(), "manual"]);
 
     await reconQueue.add(
@@ -348,6 +359,7 @@ export class TradingHandler {
       }
 
       const traceId = `manual-closed-${user.id}-${Date.now()}`;
+      logInfo(`APP_EVENT action=/closedtrades traceId=${traceId}`);
       const jobId = makeJobId(["recon-closed", user.id, todayKey(), "manual"]);
 
       await reconQueue.add(

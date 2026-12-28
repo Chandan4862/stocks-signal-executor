@@ -17,7 +17,7 @@ import { QUEUE_NAMES } from "../queues/queueRegistry";
 import { IpWhitelistService } from "../services/ipWhitelistService";
 import { AuditLogService } from "../services/auditLogService";
 import { UserRepository } from "../modules/user/userRepository";
-import { logError, runWithLogContext } from "../services/logger";
+import { jobLogContext, logError, logInfo, logWarn, runWithLogContext } from "../services/logger";
 
 function getDhanBaseUrl(cfg: AppConfig): string {
   return process.env.DHAN_API_BASE_URL
@@ -34,27 +34,32 @@ export function createIpSyncWorker(
   const worker = new Worker<IpSyncJob>(
     QUEUE_NAMES.IP_SYNC,
     async (job: Job<IpSyncJob>) =>
-      runWithLogContext({ userId: job.data.userId }, async () => {
+      runWithLogContext({ ...jobLogContext(job), broker: "dhan" }, async () => {
         const { userId, action } = job.data;
+        logInfo(`JOB_START queue=ip-sync action=${action}`);
 
         const userRepo = new UserRepository(pool);
         const user = await userRepo.findById(userId);
         if (!user || user.status !== "ACTIVE") {
+          logWarn("SKIP_TRADE reason=user_inactive");
           return { skipped: true, reason: "User not active" };
         }
         if (String(user.broker || "dhan") !== "dhan") {
+          logWarn("SKIP_TRADE reason=ip_sync_dhan_only");
           return { skipped: true, reason: "IP sync is Dhan-only" };
         }
         if (!user.dhan_client_id) {
+          logWarn("SKIP_TRADE reason=no_dhan_client_id");
           return { skipped: true, reason: "No Dhan client ID" };
         }
 
         const token = await connection.get(`token:${userId}`);
         if (!token) {
+          logWarn("SKIP_TRADE reason=no_valid_token");
           return { skipped: true, reason: "No valid token available" };
         }
 
-        const audit = new AuditLogService(pool, notificationQueue, userId);
+        const audit = new AuditLogService(notificationQueue, userId);
         const ipService = new IpWhitelistService(pool, connection, audit);
         const baseUrl = getDhanBaseUrl(cfg);
 
@@ -87,6 +92,7 @@ export function createIpSyncWorker(
           }
         }
 
+        logInfo(`JOB_DONE queue=ip-sync action=${action}`);
         return result;
       }),
     {
@@ -97,7 +103,7 @@ export function createIpSyncWorker(
   );
 
   worker.on("failed", (job, err) => {
-    runWithLogContext({ userId: job?.data.userId }, () => {
+    runWithLogContext(job ? jobLogContext(job) : {}, () => {
       logError(`[IpSyncWorker] Job ${job?.id} failed (attempt ${job?.attemptsMade}):`, err.message);
     });
   });

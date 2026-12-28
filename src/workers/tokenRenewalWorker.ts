@@ -18,7 +18,7 @@ import { QUEUE_NAMES } from "../queues/queueRegistry";
 import { UserRepository } from "../modules/user/userRepository";
 import { CredentialVault } from "../modules/auth/credentialVault";
 import { BrokerRegistry } from "../modules/broker/brokerRegistry";
-import { logError, logInfo, runWithLogContext } from "../services/logger";
+import { jobLogContext, logError, logInfo, logWarn, runWithLogContext } from "../services/logger";
 
 const TOKEN_TTL = 86400; // 24 hours
 
@@ -62,11 +62,13 @@ export function createTokenRenewalWorker(
   const worker = new Worker<TokenRenewalJob>(
     QUEUE_NAMES.TOKEN_RENEWAL,
     async (job: Job<TokenRenewalJob>) =>
-      runWithLogContext({ userId: job.data.userId }, async () => {
+      runWithLogContext(jobLogContext(job), async () => {
         const { userId, action } = job.data;
+        logInfo(`JOB_START queue=token-renewal action=${action}`);
         const userRepo = new UserRepository(pool);
         const user = await userRepo.findById(userId);
         if (!user) {
+          logWarn("SKIP_TRADE reason=user_not_found");
           return { skipped: true, reason: "User not found" };
         }
 
@@ -149,7 +151,7 @@ export function createTokenRenewalWorker(
   );
 
   worker.on("failed", (job, err) => {
-    runWithLogContext({ userId: job?.data.userId }, () => {
+    runWithLogContext(job ? jobLogContext(job) : {}, () => {
       logError(`[TokenWorker] Job ${job?.id} failed (attempt ${job?.attemptsMade}):`, err.message);
       if (job && err && job.attemptsMade >= (job.opts.attempts ?? 3)) {
         void alertTokenFailure(notificationQueue, job.data.userId, err.message);

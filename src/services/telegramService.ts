@@ -12,7 +12,6 @@
 import { Telegraf } from "telegraf";
 import { AuditLogService } from "./auditLogService";
 import { logInfo, logWarn } from "./logger";
-import { LifecycleEvents } from "../enums/trade";
 import type { UserResolverMiddleware, UserContext } from "../telegram/middleware/userResolver";
 import type { OnboardingHandler } from "../telegram/handlers/onboardingHandler";
 import type { TradingHandler } from "../telegram/handlers/tradingHandler";
@@ -217,34 +216,13 @@ export class TelegramService {
   /* ------------------------------------------------------------------ */
 
   /**
-   * Log at WARN level (console + DB, never Telegram) to avoid circular loops.
+   * Log at WARN level (never Telegram) to avoid circular loops.
    */
   private logWarn(action: string, message: string, err?: any): void {
-    if (this.audit) {
-      this.audit
-        .warn(LifecycleEvents.ERROR_OCCURRED, {
-          service: "TelegramService",
-          action,
-          error: message,
-          message: err?.message ?? String(err ?? ""),
-        })
-        .catch(() => {});
-    } else {
-      logWarn(`TelegramService [${action}]:`, message, err?.message ?? "");
-    }
+    logWarn(`TelegramService [${action}]:`, message, err?.message ?? "");
   }
 
   private logInfo(action: string, message: string): void {
-    if (this.audit) {
-      this.audit
-        .info(LifecycleEvents.DHAN_API_CALL, {
-          service: "TelegramService",
-          action,
-          message,
-        })
-        .catch(() => {});
-    } else {
-      logInfo(`TelegramService [${action}]:`, message);
-    }
+    logInfo(`TelegramService [${action}]:`, message);
   }
 }

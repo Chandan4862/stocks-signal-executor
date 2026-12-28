@@ -47,7 +47,7 @@ export class IpHandler {
       return;
     }
 
-    const audit = new AuditLogService(this.pool, null, user.id);
+    const audit = new AuditLogService(null, user.id);
     const ipService = new IpWhitelistService(this.pool, this.redis, audit);
 
     const dbState = await ipService.getDbStatus(user.id);

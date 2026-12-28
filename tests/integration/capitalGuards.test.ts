@@ -40,7 +40,7 @@ describe("Capital Guards Integration", () => {
 
     store = new StateStore(cfg);
     await store.connect();
-    audit = new AuditLogService(store.pg);
+    audit = new AuditLogService();
     tradeEntry = new TradeEntryService(cfg);
     qtyResolver = new QuantityResolverService();
     configSvc = new ConfigService(store.pg);

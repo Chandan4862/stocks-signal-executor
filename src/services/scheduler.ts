@@ -28,7 +28,6 @@ import { AuditLogService } from "./auditLogService";
 import { HolidayService } from "./holidayService";
 import { ConfigService } from "./configService";
 import { TelegramService } from "./telegramService";
-import { LifecycleEvents } from "../enums/trade";
 import { UserRepository } from "../modules/user/userRepository";
 import { logError, logInfo, runWithLogContext } from "./logger";
 import { QUEUE_NAMES, type QueueName } from "../queues/queueRegistry";
@@ -189,34 +188,22 @@ export class Scheduler {
       return;
     }
 
-    const notifQueue = this.queues.get(QUEUE_NAMES.NOTIFICATION) ?? null;
-    const audit = new AuditLogService(this.store.pg, notifQueue);
     const tradeSync = new TradeSyncService(this.cfg);
     const userRepo = new UserRepository(this.store.pool);
 
-    await audit.info(LifecycleEvents.DHAN_API_CALL, {
-      action: "Scheduler.tradeScan",
-      message: "Trade scan started (enqueue-only)",
-      timestamp: new Date().toISOString(),
-    });
+    logInfo("APP_EVENT action=Scheduler.tradeScan message=started");
 
     // 1. Fetch shared signals (one API call, shared across all users)
     const actives = await tradeSync.fetchActiveTrades();
     if (!actives || actives.length === 0) {
-      await audit.info(LifecycleEvents.DHAN_API_CALL, {
-        action: "Scheduler.tradeScan",
-        message: "No active signals found",
-      });
+      logInfo("APP_EVENT action=Scheduler.tradeScan message=no_active_signals");
       return;
     }
 
     // 2. Get all active users with trading enabled
     const users = await userRepo.getActiveUsers();
     if (users.length === 0) {
-      await audit.info(LifecycleEvents.DHAN_API_CALL, {
-        action: "Scheduler.tradeScan",
-        message: "No active users found",
-      });
+      logInfo("APP_EVENT action=Scheduler.tradeScan message=no_active_users");
       return;
     }
 
@@ -228,10 +215,13 @@ export class Scheduler {
     let enqueued = 0;
 
     for (const user of users) {
-      await runWithLogContext({ userId: user.id }, async () => {
+      await runWithLogContext({ userId: user.id, traceId }, async () => {
         // Check if user has a valid token in Redis
         const hasToken = await this.redis.exists(`token:${user.id}`);
-        if (!hasToken) return;
+        if (!hasToken) {
+          logInfo("SKIP_TRADE reason=no_valid_token");
+          return;
+        }
 
         for (const signal of actives) {
           const jobId = makeJobId(["exec", user.id, signal.id, todayKey()]);
@@ -251,10 +241,9 @@ export class Scheduler {
       });
     }
 
-    await audit.info(LifecycleEvents.DHAN_API_CALL, {
-      action: "Scheduler.tradeScan",
-      message: `Enqueued ${enqueued} trade execution jobs for ${users.length} users × ${actives.length} signals`,
-    });
+    logInfo(
+      `APP_EVENT action=Scheduler.tradeScan enqueued=${enqueued} users=${users.length} signals=${actives.length} traceId=${traceId}`,
+    );
   }
 
   /* ------------------------------------------------------------------ */
@@ -276,9 +265,12 @@ export class Scheduler {
     const traceId = `mon-${phase}-${todayKey()}-${timeSlot}`;
 
     for (const user of users) {
-      await runWithLogContext({ userId: user.id }, async () => {
+      await runWithLogContext({ userId: user.id, traceId }, async () => {
         const hasToken = await this.redis.exists(`token:${user.id}`);
-        if (!hasToken) return;
+        if (!hasToken) {
+          logInfo("SKIP_TRADE reason=no_valid_token");
+          return;
+        }
 
         const jobId = makeJobId(["monitor", user.id, phase, todayKey(), timeSlot]);
         await monitorQueue.add(
@@ -320,9 +312,12 @@ export class Scheduler {
     const traceId = `closed-${todayKey()}-${Date.now()}`;
 
     for (const user of users) {
-      await runWithLogContext({ userId: user.id }, async () => {
+      await runWithLogContext({ userId: user.id, traceId }, async () => {
         const hasToken = await this.redis.exists(`token:${user.id}`);
-        if (!hasToken) return;
+        if (!hasToken) {
+          logInfo("SKIP_TRADE reason=no_valid_token");
+          return;
+        }
 
         const jobId = makeJobId(["recon-closed", user.id, todayKey()]);
         await reconQueue.add(
@@ -355,9 +350,12 @@ export class Scheduler {
     const traceId = `recon-${phase}-${todayKey()}-${Date.now()}`;
 
     for (const user of users) {
-      await runWithLogContext({ userId: user.id }, async () => {
+      await runWithLogContext({ userId: user.id, traceId }, async () => {
         const hasToken = await this.redis.exists(`token:${user.id}`);
-        if (!hasToken) return;
+        if (!hasToken) {
+          logInfo("SKIP_TRADE reason=no_valid_token");
+          return;
+        }
 
         const jobId = makeJobId(["recon", user.id, phase, todayKey()]);
         await reconQueue.add(
@@ -396,7 +394,7 @@ export class Scheduler {
     const traceId = `token-${todayKey()}`;
 
     for (const user of users) {
-      await runWithLogContext({ userId: user.id }, async () => {
+      await runWithLogContext({ userId: user.id, traceId }, async () => {
         // Renew for users with stored broker credentials
         if (!user.dhan_credentials_enc) return;
 
@@ -444,7 +442,7 @@ export class Scheduler {
             `Trading schedules are paused for the day\\.`;
           const notifQueue = this.queues.get(QUEUE_NAMES.NOTIFICATION);
           if (notifQueue) {
-            const audit = new AuditLogService(this.store.pg, notifQueue);
+            const audit = new AuditLogService(notifQueue);
             await audit.notifyLogger(holidayText, "MarkdownV2");
           } else {
             await this.telegram.notify(holidayText, "MarkdownV2");

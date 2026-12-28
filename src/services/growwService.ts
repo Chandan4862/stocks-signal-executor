@@ -160,9 +160,19 @@ export class GrowwService {
     let rateLimitRetries = 0;
 
     const attempt = async (): Promise<T> => {
+      const started = Date.now();
       try {
         const http = this.ensureHttp();
         const res = await http.request<GrowwEnvelope<T> | T>({ method, url: path, data: body });
+        this.audit
+          .info(LifecycleEvents.BROKER_API, {
+            broker: "groww",
+            method,
+            path,
+            status: res.status,
+            durationMs: Date.now() - started,
+          })
+          .catch(() => {});
         return unwrapGroww<T>(res.data);
       } catch (err) {
         if (
@@ -174,6 +184,18 @@ export class GrowwService {
           await sleep(RATE_LIMIT_RETRY_DELAY_MS);
           return attempt();
         }
+        this.audit
+          .warn(LifecycleEvents.BROKER_API, {
+            broker: "groww",
+            method,
+            path,
+            httpStatus: err instanceof AxiosError ? err.response?.status : undefined,
+            durationMs: Date.now() - started,
+            error: err instanceof Error ? err.message : String(err),
+            requestBody: body ?? null,
+            responseBody: err instanceof AxiosError ? (err.response?.data ?? null) : null,
+          })
+          .catch(() => {});
         throw toGrowwError(err, body);
       }
     };
@@ -196,18 +218,6 @@ export class GrowwService {
           "X-API-VERSION": "1.0",
         },
         timeout: 10_000,
-      });
-
-      this.http.interceptors.request.use((config) => {
-        this.audit
-          .info(LifecycleEvents.DHAN_API_CALL, {
-            broker: "groww",
-            method: config.method?.toUpperCase() || "GET",
-            url: `${config.baseURL || ""}${config.url || ""}`,
-            payload: config.data ?? null,
-          })
-          .catch(() => {});
-        return config;
       });
     }
 

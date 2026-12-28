@@ -148,8 +148,9 @@ export class TradeEntryService {
    */
   private async isCashInstrument(at: ActiveTrade, audit: AuditLogService): Promise<boolean> {
     if (at.instrument_type !== InstrumentType.CASH) {
-      await audit.debug(LifecycleEvents.SKIP_TRADE, {
+      await audit.info(LifecycleEvents.SKIP_TRADE, {
         id: at.id,
+        symbol: at.sc_symbol,
         reason: "Skipping non-cash instrument",
         instrument_type: at.instrument_type,
       });
@@ -407,6 +408,7 @@ export class TradeEntryService {
 
     await audit.info(LifecycleEvents.BUY_PLACED, {
       id: v.id,
+      symbol: v.symbol,
       orderId: buyRes.orderId,
       securityId: v.securityId,
       triggerPrice: v.entryPrice,

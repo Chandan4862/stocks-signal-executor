@@ -1,22 +1,21 @@
 /*
- AuditLogService: Centralized event journal with level-based routing.
+ AuditLogService: lifecycle event logging plus Telegram notification enqueue.
 
  Routing matrix:
-   DEBUG    → audit file only
-   INFO     → audit file
-   WARN     → audit file
-   ERROR    → audit file + notification queue (→ Logger Group)
-   CRITICAL → audit file + notification queue (→ Logger Group)
+   DEBUG    → app/worker log only
+   INFO     → app/worker log
+   WARN     → app/worker log
+   ERROR    → app/worker log + notification queue (→ Logger Group)
+   CRITICAL → app/worker log + notification queue (→ Logger Group)
 
  Notifications are enqueued to BullMQ (never sent directly).
  The NotificationWorker is the sole Telegram sender.
 */
 
-import type { Client, Pool } from "pg";
 import type { Queue } from "bullmq";
 import { LifecycleEvents, LogLevel } from "../enums/trade";
 import type { NotificationJob } from "../queues/jobs";
-import { logError, writeAuditEvent, type AuditLevel } from "./logger";
+import { getLogContext, logError, writeAuditEvent, type AuditLevel } from "./logger";
 
 const LEVEL_LABELS: Record<LogLevel, string> = {
   [LogLevel.DEBUG]: "DEBUG",
@@ -35,23 +34,17 @@ const LEVEL_EMOJI: Record<LogLevel, string> = {
 };
 
 export class AuditLogService {
-  private pg: Client | Pool | null;
   private notifQueue: Queue<NotificationJob> | null;
   private userId: number | null;
 
-  constructor(
-    pg?: Client | Pool | null,
-    notifQueue?: Queue<NotificationJob> | null,
-    userId?: number | null,
-  ) {
-    this.pg = pg ?? null;
+  constructor(notifQueue?: Queue<NotificationJob> | null, userId?: number | null) {
     this.notifQueue = notifQueue ?? null;
     this.userId = userId ?? null;
   }
 
   /** Create a user-scoped copy of this service. */
   forUser(userId: number): AuditLogService {
-    return new AuditLogService(this.pg, this.notifQueue, userId);
+    return new AuditLogService(this.notifQueue, userId);
   }
 
   /* ------------------------------------------------------------------ */
@@ -62,24 +55,25 @@ export class AuditLogService {
    * Record an event with a specific log level.
    *
    * Routing:
-   *   DEBUG    → audit file only
-   *   INFO     → audit file
-   *   WARN     → audit file
-   *   ERROR    → audit file + notification queue
-   *   CRITICAL → audit file + notification queue
+   *   DEBUG    → app/worker log only
+   *   INFO     → app/worker log
+   *   WARN     → app/worker log
+   *   ERROR    → app/worker log + notification queue
+   *   CRITICAL → app/worker log + notification queue
    */
   async record(
     event: LifecycleEvents,
     payload: Record<string, any>,
     level: LogLevel = LogLevel.INFO,
   ): Promise<void> {
-    const tradeId = payload.id ?? null;
+    const tradeId = payload.id ?? payload.tradeId ?? null;
     const label = LEVEL_LABELS[level] as AuditLevel;
+    const context = getLogContext();
 
     writeAuditEvent({
       level: label,
       event,
-      userId: this.userId,
+      userId: this.userId ?? context.userId ?? null,
       tradeId,
       payload,
     });
@@ -93,7 +87,7 @@ export class AuditLogService {
           userId: this.userId ?? 0,
           text: msg,
           channel: "logger",
-          traceId: payload.traceId ?? `audit-${Date.now()}`,
+          traceId: payload.traceId ?? context.traceId ?? `audit-${Date.now()}`,
           enqueuedAt: new Date().toISOString(),
         });
       } catch (err: any) {
@@ -162,12 +156,13 @@ export class AuditLogService {
   ): Promise<void> {
     if (!this.notifQueue) return;
     try {
+      const context = getLogContext();
       await this.notifQueue.add(jobName, {
         userId: this.userId ?? 0,
         text,
         parseMode,
         channel,
-        traceId: `${channel}-${Date.now()}`,
+        traceId: context.traceId ?? `${channel}-${Date.now()}`,
         enqueuedAt: new Date().toISOString(),
       });
     } catch {

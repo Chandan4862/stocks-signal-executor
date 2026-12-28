@@ -99,8 +99,7 @@ export class PostbackService {
 
     this.server.listen(port, () => {
       this.audit
-        .info(LifecycleEvents.DHAN_API_CALL, {
-          service: "PostbackService",
+        .info(LifecycleEvents.POSTBACK, {
           action: "start",
           message: `Postback webhook server listening on port ${port}`,
         })
@@ -158,11 +157,11 @@ export class PostbackService {
 
     if (tradeRes.rows.length === 0) {
       // Order not managed by us — skip
-      await this.audit.info(LifecycleEvents.DHAN_API_CALL, {
-        action: "PostbackService.unmatched",
+      await this.audit.info(LifecycleEvents.POSTBACK, {
+        action: "unmatched",
         orderId,
         orderStatus,
-        tradingSymbol,
+        symbol: tradingSymbol,
       });
       return;
     }
@@ -172,16 +171,19 @@ export class PostbackService {
     const isExitOrder = String(trade.exit_order_id) === String(orderId);
     const userId = trade.user_id ? Number(trade.user_id) : undefined;
 
-    await runWithLogContext({ userId }, async () => {
-      const audit = userId ? this.audit.forUser(userId) : this.audit;
+    await runWithLogContext(
+      { userId, tradeId: trade.id, symbol: trade.symbol ?? tradingSymbol },
+      async () => {
+        const audit = userId ? this.audit.forUser(userId) : this.audit;
 
-      // 4. Process based on which order matched
-      if (isBuyOrder) {
-        await this.handleBuyOrderUpdate(trade, payload, audit);
-      } else if (isExitOrder) {
-        await this.handleExitOrderUpdate(trade, payload, audit);
-      }
-    });
+        // 4. Process based on which order matched
+        if (isBuyOrder) {
+          await this.handleBuyOrderUpdate(trade, payload, audit);
+        } else if (isExitOrder) {
+          await this.handleExitOrderUpdate(trade, payload, audit);
+        }
+      },
+    );
   }
 
   /* ------------------------------------------------------------------ */

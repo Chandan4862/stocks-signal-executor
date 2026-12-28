@@ -48,7 +48,7 @@ describe("State Machine Integration", () => {
 
     store = new StateStore(cfg);
     await store.connect();
-    audit = new AuditLogService(store.pg);
+    audit = new AuditLogService();
     tradeEntry = new TradeEntryService(cfg);
     tradeMonitor = new TradeMonitorService(cfg);
     tradeReconciliation = new TradeReconciliationService(cfg);

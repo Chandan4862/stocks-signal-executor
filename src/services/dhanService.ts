@@ -298,20 +298,43 @@ export class DhanService {
       });
 
       this.http.interceptors.request.use((config) => {
-        const method = config.method?.toUpperCase() || "GET";
-        const url = `${config.baseURL || ""}${config.url || ""}`;
-
-        // Log API call to the audit file stream
-        this.audit
-          .info(LifecycleEvents.DHAN_API_CALL, {
-            method,
-            url,
-            payload: config.data ?? null,
-          })
-          .catch(() => {});
-
+        (config as { metadata?: { start: number } }).metadata = { start: Date.now() };
         return config;
       });
+
+      this.http.interceptors.response.use(
+        (response) => {
+          const start =
+            (response.config as { metadata?: { start: number } }).metadata?.start ?? Date.now();
+          this.audit
+            .info(LifecycleEvents.BROKER_API, {
+              broker: "dhan",
+              method: response.config.method?.toUpperCase() || "GET",
+              path: response.config.url,
+              status: response.status,
+              durationMs: Date.now() - start,
+            })
+            .catch(() => {});
+          return response;
+        },
+        (error) => {
+          const config = error?.config ?? {};
+          const start = (config as { metadata?: { start: number } }).metadata?.start ?? Date.now();
+          this.audit
+            .warn(LifecycleEvents.BROKER_API, {
+              broker: "dhan",
+              method: config.method?.toUpperCase?.() || "GET",
+              path: config.url,
+              httpStatus: error?.response?.status,
+              durationMs: Date.now() - start,
+              error: error?.message,
+              requestBody: config.data ?? null,
+              responseBody: error?.response?.data ?? null,
+            })
+            .catch(() => {});
+          return Promise.reject(error);
+        },
+      );
     }
 
     return this.http;

@@ -219,7 +219,7 @@ function createServices(
   }> = {},
 ) {
   const configSvc = new ConfigServiceStub(configOverrides);
-  const audit = new AuditLogService((store as any).pg);
+  const audit = new AuditLogService();
   const dhan = new DhanStub();
   const qtyResolver = new QuantityResolverService();
   const tsl = new TSLService(configSvc.tsl);

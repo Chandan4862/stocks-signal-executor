@@ -147,7 +147,7 @@ function createStore(cfg: any, localTrades: Record<number, any> = {}) {
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 function createServices(store: StateStore, cfg: any = baseCfg) {
-  const audit = new AuditLogService((store as any).pg);
+  const audit = new AuditLogService();
   const dhan = new DhanStub();
   return { dhan, audit };
 }

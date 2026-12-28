@@ -40,7 +40,7 @@ async function main() {
   // --- Telegram + Audit ---
   const telegram = new TelegramService(config.telegram.botToken, config.telegram.loggerChatId);
   const notifQueue = queues.get("notification")!;
-  const audit = new AuditLogService(store.pg, notifQueue);
+  const audit = new AuditLogService(notifQueue);
   telegram.setAudit(audit);
 
   // --- ConfigService (long-lived, backed by PG pool) ---
@@ -99,7 +99,7 @@ async function main() {
     });
     await postbackPg.connect();
 
-    const postbackAudit = new AuditLogService(postbackPg, notifQueue);
+    const postbackAudit = new AuditLogService(notifQueue);
     postback = new PostbackService(postbackPg, postbackAudit);
     postback.start(config.postbackPort);
   }
