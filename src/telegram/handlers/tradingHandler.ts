@@ -20,6 +20,8 @@ import { AuditLogService } from "../../services/auditLogService";
 import type { AppConfig } from "../../config/schema";
 import { DateTime } from "luxon";
 import { BrokerRegistry } from "../../modules/broker/brokerRegistry";
+import { mintAndStoreSessionToken } from "../../modules/broker/sessionToken";
+import type { CredentialVault } from "../../modules/auth/credentialVault";
 
 export class TradingHandler {
   constructor(
@@ -28,6 +30,7 @@ export class TradingHandler {
     private queues: Map<string, Queue>,
     private cfg: AppConfig,
     private pool: Pool,
+    private vault?: CredentialVault,
   ) {}
 
   /** /enable — Start auto-trading */
@@ -46,13 +49,22 @@ export class TradingHandler {
       return;
     }
 
-    const token = await this.redis.get(`token:${user.id}`);
+    let token = await this.redis.get(`token:${user.id}`);
     if (!token && !user.dhan_credentials_enc) {
       await ctx.reply(
         "❌ No valid token or TOTP configured.\n" +
           "Send /setup_totp to enable auto-token generation.",
       );
       return;
+    }
+
+    if (!token && user.dhan_credentials_enc && this.vault) {
+      try {
+        await mintAndStoreSessionToken(user, this.vault, this.redis);
+        token = await this.redis.get(`token:${user.id}`);
+      } catch (err: any) {
+        console.warn(`Failed to mint broker token on /enable for user ${user.id}: ${err?.message}`);
+      }
     }
 
     await this.userRepo.setTradingEnabled(user.id, true);

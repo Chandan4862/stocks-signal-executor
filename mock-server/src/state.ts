@@ -8,7 +8,7 @@
 export interface MockOrder {
   orderId: string;
   correlationId?: string;
-  algoId?: string;
+  algoId: string;
   orderStatus: "PENDING" | "TRADED" | "REJECTED" | "CANCELLED";
   transactionType: "BUY" | "SELL";
   exchangeSegment: string;
@@ -22,6 +22,8 @@ export interface MockOrder {
   triggerPrice?: number;
   filledQty: number;
   averagePrice: number;
+  averageTradedPrice: number;
+  omsErrorDescription: string;
   dhanClientId: string;
   createdAt: string;
 }
@@ -38,6 +40,9 @@ export interface MockForeverOrder {
   quantity: number;
   price: number;
   triggerPrice: number;
+  filledQty: number;
+  averageTradedPrice: number;
+  omsErrorDescription: string;
   dhanClientId: string;
   createdAt: string;
   // When triggered, the resulting regular orderId
@@ -111,6 +116,8 @@ class StateStore {
     const regularOrderId = this.generateOrderId();
     fo.orderStatus = "TRIGGERED";
     fo.triggeredOrderId = regularOrderId;
+    fo.filledQty = fo.quantity;
+    fo.averageTradedPrice = fo.triggerPrice;
 
     // Create the resulting regular order
     const order: MockOrder = {
@@ -128,6 +135,8 @@ class StateStore {
       price: fo.triggerPrice,
       filledQty: fo.quantity,
       averagePrice: fo.triggerPrice,
+      averageTradedPrice: fo.triggerPrice,
+      omsErrorDescription: "",
       dhanClientId: fo.dhanClientId,
       createdAt: new Date().toISOString(),
     };

@@ -19,7 +19,7 @@ import type {
   PlaceEntryOrderParams,
   PlaceMarketSellParams,
 } from "./brokerPort";
-import { normalizeOrderStatus } from "./normalize";
+import { logUnknownOrderStatus, normalizeOrderStatus } from "./normalize";
 
 export class DhanBrokerAdapter implements BrokerPort {
   readonly broker = "dhan";
@@ -73,7 +73,10 @@ export class DhanBrokerAdapter implements BrokerPort {
   async getEntryOrders(): Promise<BrokerOrder[]> {
     try {
       const orders = await this.dhan.getForeverOrders();
-      return orders.map(mapDhanEntryOrder);
+      return orders.map((order) => {
+        logUnknownOrderStatus("dhan", order.orderStatus);
+        return mapDhanEntryOrder(order);
+      });
     } catch (err) {
       throw wrapDhanError(err);
     }
@@ -82,7 +85,10 @@ export class DhanBrokerAdapter implements BrokerPort {
   async getOrders(): Promise<BrokerOrder[]> {
     try {
       const orders = await this.dhan.getOrders();
-      return orders.map(mapDhanRegularOrder);
+      return orders.map((order) => {
+        logUnknownOrderStatus("dhan", order.orderStatus);
+        return mapDhanRegularOrder(order);
+      });
     } catch (err) {
       throw wrapDhanError(err);
     }
@@ -183,18 +189,17 @@ function mapDhanRegularOrder(order: DhanOrder): BrokerOrder {
 }
 
 function mapDhanHolding(holding: DhanHolding): BrokerHolding {
-  if (!Number.isFinite(holding.lastTradedPrice) || holding.lastTradedPrice <= 0) {
-    throw new BrokerApiError({
-      message: `Dhan holding ${holding.tradingSymbol} is missing lastTradedPrice`,
-      broker: "dhan",
-    });
+  let lastTradedPrice = holding.lastTradedPrice;
+  if (!Number.isFinite(lastTradedPrice) || lastTradedPrice <= 0) {
+    console.warn(`Dhan holding ${holding.tradingSymbol} is missing lastTradedPrice`);
+    lastTradedPrice = 0;
   }
   return {
     securityId: holding.securityId,
     tradingSymbol: holding.tradingSymbol,
     totalQty: holding.totalQty,
     avgCostPrice: holding.avgCostPrice,
-    lastTradedPrice: holding.lastTradedPrice,
+    lastTradedPrice,
   };
 }
 

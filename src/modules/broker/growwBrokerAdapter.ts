@@ -6,13 +6,16 @@ import type {
   BrokerOrder,
   BrokerPort,
   BrokerPosition,
+  NormalizedOrderStatus,
   OrderResult,
   PlaceEntryOrderParams,
   PlaceMarketSellParams,
 } from "./brokerPort";
 import type { GrowwGtt, GrowwHolding, GrowwOrder, GrowwPosition } from "./growwTypes";
-import { normalizeOrderStatus } from "./normalize";
+import { logUnknownOrderStatus, normalizeOrderStatus } from "./normalize";
 import { brokerOrderRef } from "./orderRef";
+
+const REJECTED_PLACE_STATUSES = new Set(["REJECTED", "FAILED", "CANCELLED", "CANCELED", "EXPIRED"]);
 
 export class GrowwBrokerAdapter implements BrokerPort {
   readonly broker = "groww";
@@ -52,6 +55,17 @@ export class GrowwBrokerAdapter implements BrokerPort {
     if (!payload.smart_order_id) {
       throw new Error("Groww GTT create response missing smart_order_id");
     }
+
+    const rawStatus = String(payload.status ?? "").toUpperCase();
+    if (REJECTED_PLACE_STATUSES.has(rawStatus)) {
+      throw new BrokerApiError({
+        message: `Groww GTT create ${rawStatus}: ${payload.remark || payload.smart_order_id}`,
+        broker: "groww",
+        brokerMessage: payload.remark,
+        responseBody: payload,
+      });
+    }
+
     return {
       orderId: payload.smart_order_id,
       orderStatus: normalizeGrowwGttStatus(payload),
@@ -64,7 +78,10 @@ export class GrowwBrokerAdapter implements BrokerPort {
 
   async getEntryOrders(): Promise<BrokerOrder[]> {
     const orders = await this.groww.listGtts();
-    return orders.map(mapGrowwGtt);
+    return orders.map((order) => {
+      logUnknownOrderStatus("groww", order.status);
+      return mapGrowwGtt(order);
+    });
   }
 
   async getOrders(): Promise<BrokerOrder[]> {
@@ -75,12 +92,25 @@ export class GrowwBrokerAdapter implements BrokerPort {
         refToGtt.set(gtt.reference_id, gtt.smart_order_id);
       }
     }
-    return orders.map((order) => {
-      const mapped = mapGrowwOrder(order);
-      const gttId = order.order_reference_id ? refToGtt.get(order.order_reference_id) : undefined;
-      if (gttId) mapped.parentOrderId = gttId;
-      return mapped;
-    });
+    const mapped: BrokerOrder[] = [];
+    for (const order of orders) {
+      logUnknownOrderStatus("groww", order.order_status);
+      const mappedOrder = mapGrowwOrder(order);
+      const ref = order.order_reference_id;
+      let gttId = ref ? refToGtt.get(ref) : undefined;
+
+      if (!gttId && ref) {
+        try {
+          await this.groww.getOrderByReference(ref);
+        } catch {
+          // Last-resort lookup failed; keep the original parent reference.
+        }
+      }
+
+      if (gttId) mappedOrder.parentOrderId = gttId;
+      mapped.push(mappedOrder);
+    }
+    return mapped;
   }
 
   async placeMarketSell(params: PlaceMarketSellParams): Promise<OrderResult> {
@@ -97,9 +127,29 @@ export class GrowwBrokerAdapter implements BrokerPort {
       order_reference_id: sanitizeGrowwRef(params.correlationId),
     });
 
+    logUnknownOrderStatus("groww", payload.order_status);
+    const rawStatus = String(payload.order_status ?? "").toUpperCase();
+    if (REJECTED_PLACE_STATUSES.has(rawStatus)) {
+      throw new BrokerApiError({
+        message: `Groww sell ${rawStatus}: ${payload.remark || payload.groww_order_id}`,
+        broker: "groww",
+        brokerMessage: payload.remark,
+        responseBody: payload,
+      });
+    }
+
+    const orderStatus = normalizeOrderStatus(payload.order_status);
+    if (!isAcceptedSellStatus(orderStatus)) {
+      throw new BrokerApiError({
+        message: `Groww sell was not accepted: ${payload.order_status}`,
+        broker: "groww",
+        responseBody: payload,
+      });
+    }
+
     return {
       orderId: payload.groww_order_id,
-      orderStatus: normalizeOrderStatus(payload.order_status),
+      orderStatus,
     };
   }
 
@@ -160,6 +210,10 @@ function sanitizeGrowwRef(correlationId: string): string {
   return cleaned.padEnd(8, "0");
 }
 
+function isAcceptedSellStatus(status: NormalizedOrderStatus): boolean {
+  return status === "PENDING" || status === "FILLED";
+}
+
 function normalizeGrowwGttStatus(order: GrowwGtt): BrokerOrder["orderStatus"] {
   if (order.triggered_at) return "TRIGGERED";
   const status = String(order.status ?? "").toUpperCase();
@@ -200,17 +254,21 @@ function mapGrowwOrder(order: GrowwOrder): BrokerOrder {
 
 function mapGrowwHolding(holding: GrowwHolding, ltpMap: Record<string, number>): BrokerHolding {
   const symbol = holding.trading_symbol.toUpperCase();
-  const lastTradedPrice = ltpMap[symbol];
+  const rawLtp = ltpMap[symbol];
+  let lastTradedPrice = Number(rawLtp);
   if (!Number.isFinite(lastTradedPrice) || lastTradedPrice <= 0) {
-    throw new BrokerApiError({
-      message: `Groww holding ${symbol} is missing lastTradedPrice`,
-      broker: "groww",
-    });
+    console.warn(`Groww holding ${symbol} is missing lastTradedPrice`);
+    lastTradedPrice = 0;
   }
+
+  const quantity = Number(holding.quantity ?? 0);
+  const t1Quantity = Number(holding.t1_quantity ?? 0);
+  const totalQty = quantity === 0 && t1Quantity > 0 ? t1Quantity : quantity;
+
   return {
     securityId: symbol,
     tradingSymbol: symbol,
-    totalQty: Number(holding.quantity ?? 0) + Number(holding.t1_quantity ?? 0),
+    totalQty,
     avgCostPrice: Number(holding.average_price ?? 0),
     lastTradedPrice,
   };

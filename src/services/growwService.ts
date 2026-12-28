@@ -29,6 +29,9 @@ import type {
 
 const RATE_LIMIT_RETRY_DELAY_MS = 1000;
 const MAX_RATE_LIMIT_RETRIES = 2;
+const GTT_PAGE_SIZE = 50;
+const ORDER_PAGE_SIZE = 100;
+const GTT_LIST_STATUSES = ["ACTIVE", "COMPLETED", "CANCELLED"] as const;
 
 export class GrowwService {
   private http?: AxiosInstance;
@@ -46,11 +49,29 @@ export class GrowwService {
   }
 
   async listGtts(): Promise<GrowwGtt[]> {
-    const data = await this.request<GrowwGttListPayload>(
-      "GET",
-      "/v1/order-advance/list?segment=CASH&smart_order_type=GTT&page=0&page_size=50",
-    );
-    return data.orders ?? [];
+    const all: GrowwGtt[] = [];
+    const seen = new Set<string>();
+
+    for (const status of GTT_LIST_STATUSES) {
+      let page = 0;
+      while (true) {
+        const data = await this.request<GrowwGttListPayload>(
+          "GET",
+          `/v1/order-advance/list?segment=CASH&smart_order_type=GTT&status=${status}&page=${page}&page_size=${GTT_PAGE_SIZE}`,
+        );
+        const orders = data.orders ?? [];
+        for (const gtt of orders) {
+          const id = gtt.smart_order_id;
+          if (id && seen.has(id)) continue;
+          if (id) seen.add(id);
+          all.push(gtt);
+        }
+        if (orders.length < GTT_PAGE_SIZE) break;
+        page += 1;
+      }
+    }
+
+    return all;
   }
 
   async getGtt(smartOrderId: string): Promise<GrowwGtt> {
@@ -72,11 +93,21 @@ export class GrowwService {
   }
 
   async listOrders(): Promise<GrowwOrder[]> {
-    const data = await this.request<GrowwOrderListPayload>(
-      "GET",
-      "/v1/order/list?segment=CASH&page=0&page_size=100",
-    );
-    return data.order_list ?? [];
+    const all: GrowwOrder[] = [];
+    let page = 0;
+
+    while (true) {
+      const data = await this.request<GrowwOrderListPayload>(
+        "GET",
+        `/v1/order/list?segment=CASH&page=${page}&page_size=${ORDER_PAGE_SIZE}`,
+      );
+      const orders = data.order_list ?? [];
+      all.push(...orders);
+      if (orders.length < ORDER_PAGE_SIZE) break;
+      page += 1;
+    }
+
+    return all;
   }
 
   async getOrderByReference(referenceId: string): Promise<GrowwOrderStatus> {

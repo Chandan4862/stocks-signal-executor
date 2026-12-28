@@ -9,6 +9,7 @@ import type { UserContext } from "../middleware/userResolver";
 import type { UserService } from "../../modules/user/userService";
 import type { CredentialVault, BrokerCredentials } from "../../modules/auth/credentialVault";
 import { BrokerRegistry } from "../../modules/broker/brokerRegistry";
+import { mintAndStoreSessionToken } from "../../modules/broker/sessionToken";
 
 export class OnboardingHandler {
   constructor(
@@ -164,6 +165,7 @@ export class OnboardingHandler {
       };
       await this.userService.setBrokerCredentials(user.id, credentials);
       await this.userService.markOnboarded(user.id);
+      await this.mintSessionToken(user.id);
       await ctx.reply(
         `✅ Groww TOTP credentials saved and encrypted!\n` +
           `⚠️ Your message was deleted for security.\n\n` +
@@ -189,6 +191,7 @@ export class OnboardingHandler {
     };
     await this.userService.setBrokerCredentials(user.id, credentials);
     await this.userService.markOnboarded(user.id);
+    await this.mintSessionToken(user.id);
 
     await ctx.reply(
       `✅ TOTP credentials saved and encrypted!\n` +
@@ -213,9 +216,7 @@ export class OnboardingHandler {
     const broker = (text.split(/\s+/)[1] || "").toLowerCase();
 
     if (!BrokerRegistry.isRegistered(broker)) {
-      await ctx.reply(
-        `❌ Usage: /switch_broker <${BrokerRegistry.registeredBrokers().join("|")}>`,
-      );
+      await ctx.reply(`❌ Usage: /switch_broker <${BrokerRegistry.registeredBrokers().join("|")}>`);
       return;
     }
 
@@ -241,6 +242,17 @@ export class OnboardingHandler {
       `✅ Broker credentials cleared.\n` +
         `Send /setup_broker ${broker}${broker === "dhan" ? " <client_id>" : ""} to continue.`,
     );
+  }
+
+  private async mintSessionToken(userId: number): Promise<void> {
+    if (!this.redis) return;
+    const fresh = await this.userService.findById(userId);
+    if (!fresh) return;
+    try {
+      await mintAndStoreSessionToken(fresh, this.vault, this.redis);
+    } catch (err: any) {
+      console.warn(`Failed to mint broker token after setup for user ${userId}: ${err?.message}`);
+    }
   }
 
   private async promptBrokerSetup(ctx: UserContext): Promise<void> {

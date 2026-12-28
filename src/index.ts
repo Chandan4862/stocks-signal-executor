@@ -59,7 +59,7 @@ async function main() {
     adminUserId: config.telegram.adminUserId,
   });
   const onboardingHandler = new OnboardingHandler(userService, vault, redis);
-  const tradingHandler = new TradingHandler(userRepo, redis, queues, config, store.pool);
+  const tradingHandler = new TradingHandler(userRepo, redis, queues, config, store.pool, vault);
   const configHandler = new ConfigHandler(store.pool);
   const ipHandler = new IpHandler(
     store.pool,

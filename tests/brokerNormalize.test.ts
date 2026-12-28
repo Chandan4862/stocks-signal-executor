@@ -8,13 +8,17 @@ describe("broker normalization", () => {
     expect(normalizeOrderStatus("TRADED")).toBe("FILLED");
     expect(normalizeOrderStatus("EXECUTED")).toBe("FILLED");
     expect(normalizeOrderStatus("COMPLETED")).toBe("FILLED");
+    expect(normalizeOrderStatus("DELIVERY_AWAITED")).toBe("FILLED");
     expect(isFilledStatus("TRADED")).toBe(true);
+    expect(isFilledStatus("DELIVERY_AWAITED")).toBe(true);
   });
 
   it("maps pending and triggered statuses", () => {
     expect(normalizeOrderStatus("PENDING")).toBe("PENDING");
     expect(normalizeOrderStatus("ACTIVE")).toBe("PENDING");
     expect(normalizeOrderStatus("TRIGGERED")).toBe("TRIGGERED");
+    expect(normalizeOrderStatus("CANCELLATION_REQUESTED")).toBe("PENDING");
+    expect(normalizeOrderStatus("MODIFICATION_REQUESTED")).toBe("PENDING");
   });
 
   it("builds Groww-safe order references", () => {

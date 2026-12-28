@@ -103,6 +103,14 @@ export class TradeHelpers {
         quantity: tradeRow.quantity,
       });
 
+      if (sellRes.orderStatus !== "PENDING" && sellRes.orderStatus !== "FILLED") {
+        throw new BrokerApiError({
+          message: `Sell order ${sellRes.orderId} was not accepted (${sellRes.orderStatus})`,
+          broker: broker.broker,
+          responseBody: sellRes,
+        });
+      }
+
       await store.pg.query(`UPDATE trades SET sell_order_id = $1 WHERE id = $2 AND user_id = $3`, [
         sellRes.orderId,
         tradeRow.id,

@@ -20,7 +20,8 @@
 */
 
 import { Router } from "express";
-import { store } from "./state";
+import { store, type MockForeverOrder, type MockOrder } from "./state";
+import { dumpGrowwState, resetGrowwState } from "./groww.routes";
 
 // securityId → tradingSymbol mapping (matches instrument_list_nse_eq in test DB)
 const SYMBOL_MAP: Record<string, string> = {
@@ -55,10 +56,11 @@ router.post("/v2/orders", (req, res) => {
   const orderId = store.generateOrderId();
   if (correlationId) store.idempotencyKeys.add(correlationId);
 
-  const order = {
+  const order: MockOrder = {
     orderId,
     correlationId,
-    orderStatus: "TRADED" as const,
+    algoId: body.algoId || "",
+    orderStatus: "TRADED",
     transactionType: body.transactionType || "BUY",
     exchangeSegment: body.exchangeSegment || "NSE_EQ",
     productType: body.productType || "CNC",
@@ -71,6 +73,8 @@ router.post("/v2/orders", (req, res) => {
     triggerPrice: body.triggerPrice,
     filledQty: body.quantity || 1,
     averagePrice: body.price || 100,
+    averageTradedPrice: body.price || 100,
+    omsErrorDescription: "",
     dhanClientId: body.dhanClientId || "MOCK",
     createdAt: new Date().toISOString(),
   };
@@ -138,9 +142,9 @@ router.post("/v2/forever/orders", (req, res) => {
   const body = req.body;
   const orderId = store.generateOrderId();
 
-  const fo = {
+  const fo: MockForeverOrder = {
     orderId,
-    orderStatus: "PENDING" as const,
+    orderStatus: "PENDING",
     transactionType: body.transactionType || "BUY",
     exchangeSegment: body.exchangeSegment || "NSE_EQ",
     productType: body.productType || "CNC",
@@ -150,6 +154,9 @@ router.post("/v2/forever/orders", (req, res) => {
     quantity: body.quantity || 1,
     price: body.price || 0,
     triggerPrice: body.triggerPrice || body.price || 0,
+    filledQty: 0,
+    averageTradedPrice: 0,
+    omsErrorDescription: "",
     dhanClientId: body.dhanClientId || "MOCK",
     createdAt: new Date().toISOString(),
   };
@@ -322,6 +329,7 @@ router.post("/admin/holding-ltp", (req, res) => {
 /** POST /admin/reset — Reset all state */
 router.post("/admin/reset", (_req, res) => {
   store.reset();
+  resetGrowwState();
   console.log("  🔄 State reset");
   res.json({ reset: true });
 });
@@ -334,6 +342,7 @@ router.get("/admin/state", (_req, res) => {
     holdings: Array.from(store.holdings.values()),
     positions: Array.from(store.positions.values()),
     idempotencyKeys: Array.from(store.idempotencyKeys),
+    groww: dumpGrowwState(),
   });
 });
 
