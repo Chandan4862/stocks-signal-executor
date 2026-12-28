@@ -1,4 +1,4 @@
--- Phase 1 DB schema draft: trades, audit logs, PnL, token store
+-- Phase 1 DB schema draft: trades, PnL, token store
 
 CREATE TABLE IF NOT EXISTS trades (
   id BIGINT PRIMARY KEY,
@@ -25,15 +25,6 @@ CREATE TABLE IF NOT EXISTS trades (
 
 CREATE TABLE IF NOT EXISTS idempotency (
   action_key TEXT PRIMARY KEY,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-
-CREATE TABLE IF NOT EXISTS audit_logs (
-  id BIGSERIAL PRIMARY KEY,
-  trade_id BIGINT,
-  event TEXT NOT NULL,
-  level TEXT NOT NULL DEFAULT 'INFO',
-  payload JSONB NOT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 

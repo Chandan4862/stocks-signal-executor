@@ -1,4 +1,5 @@
 import { AppConfig, AppConfigSchema } from "./schema";
+import { logError } from "../services/logger";
 
 /**
  * Load infrastructure config from environment variables.
@@ -56,7 +57,7 @@ export function loadConfig(): AppConfig {
   });
 
   if (!parseResult.success) {
-    console.error("Invalid configuration:", parseResult.error.format());
+    logError("Invalid configuration:", parseResult.error.format());
     throw new Error("Config validation failed");
   }
 

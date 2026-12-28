@@ -18,7 +18,7 @@ import { QUEUE_NAMES } from "../queues/queueRegistry";
 import { UserRepository } from "../modules/user/userRepository";
 import { CredentialVault } from "../modules/auth/credentialVault";
 import { BrokerRegistry } from "../modules/broker/brokerRegistry";
-import { runWithLogContext } from "../services/logger";
+import { logError, logInfo, runWithLogContext } from "../services/logger";
 
 const TOKEN_TTL = 86400; // 24 hours
 
@@ -89,7 +89,7 @@ export function createTokenRenewalWorker(
           }
 
           await connection.set(`token:${userId}`, result.token, "EX", ttlSeconds(result.expiresAt));
-          console.log(
+          logInfo(
             `[TokenWorker] Generated token for user ${userId} via ${session.sessionMode}` +
               ` (expires: ${result.expiresAt?.toISOString() ?? "~24h"})`,
           );
@@ -150,10 +150,7 @@ export function createTokenRenewalWorker(
 
   worker.on("failed", (job, err) => {
     runWithLogContext({ userId: job?.data.userId }, () => {
-      console.error(
-        `[TokenWorker] Job ${job?.id} failed (attempt ${job?.attemptsMade}):`,
-        err.message,
-      );
+      logError(`[TokenWorker] Job ${job?.id} failed (attempt ${job?.attemptsMade}):`, err.message);
       if (job && err && job.attemptsMade >= (job.opts.attempts ?? 3)) {
         void alertTokenFailure(notificationQueue, job.data.userId, err.message);
       }

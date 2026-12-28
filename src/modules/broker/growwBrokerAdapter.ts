@@ -13,6 +13,7 @@ import type {
 } from "./brokerPort";
 import type { GrowwGtt, GrowwHolding, GrowwOrder, GrowwPosition } from "./growwTypes";
 import { logUnknownOrderStatus, normalizeOrderStatus } from "./normalize";
+import { logWarn } from "../../services/logger";
 import { brokerOrderRef } from "./orderRef";
 
 const REJECTED_PLACE_STATUSES = new Set(["REJECTED", "FAILED", "CANCELLED", "CANCELED", "EXPIRED"]);
@@ -257,7 +258,7 @@ function mapGrowwHolding(holding: GrowwHolding, ltpMap: Record<string, number>):
   const rawLtp = ltpMap[symbol];
   let lastTradedPrice = Number(rawLtp);
   if (!Number.isFinite(lastTradedPrice) || lastTradedPrice <= 0) {
-    console.warn(`Groww holding ${symbol} is missing lastTradedPrice`);
+    logWarn(`Groww holding ${symbol} is missing lastTradedPrice`);
     lastTradedPrice = 0;
   }
 

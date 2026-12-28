@@ -1,5 +1,5 @@
 import "dotenv/config";
-import { initLogger } from "./services/logger";
+import { initLogger, logError, logInfo } from "./services/logger";
 import { loadConfig } from "./config";
 import { Scheduler } from "./services/scheduler";
 import { TelegramService } from "./services/telegramService";
@@ -27,15 +27,15 @@ async function main() {
   // --- Postgres (long-lived pool) ---
   const store = new StateStore(config);
   await store.connect();
-  console.log("✅ Postgres pool connected");
+  logInfo("✅ Postgres pool connected");
 
   // --- Redis ---
   const redis = getRedis(config);
-  console.log("✅ Redis initialized");
+  logInfo("✅ Redis initialized");
 
   // --- BullMQ Queues ---
   const queues = createQueues(redis);
-  console.log(`✅ ${queues.size} BullMQ queues created`);
+  logInfo(`✅ ${queues.size} BullMQ queues created`);
 
   // --- Telegram + Audit ---
   const telegram = new TelegramService(config.telegram.botToken, config.telegram.loggerChatId);
@@ -106,7 +106,7 @@ async function main() {
 
   // --- Graceful shutdown ---
   const shutdown = async (signal: string) => {
-    console.log(`\nReceived ${signal}, shutting down…`);
+    logInfo(`\nReceived ${signal}, shutting down…`);
     scheduler.stop();
     if (postback) await postback.stop();
     if (postbackPg) await postbackPg.end();
@@ -122,6 +122,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error("Fatal boot error:", err);
+  logError("Fatal boot error:", err);
   process.exit(1);
 });

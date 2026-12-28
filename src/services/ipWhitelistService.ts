@@ -24,6 +24,7 @@ import type Redis from "ioredis";
 import axios from "axios";
 import { AuditLogService } from "./auditLogService";
 import { LifecycleEvents } from "../enums/trade";
+import { logError } from "./logger";
 
 // ─── Types ─────────────────────────────────────────────────────────
 
@@ -491,7 +492,7 @@ export class IpWhitelistService {
         ],
       );
     } catch (err: any) {
-      console.error("[IpWhitelistService] DB persist failed:", err?.message);
+      logError("[IpWhitelistService] DB persist failed:", err?.message);
     }
   }
 
@@ -508,7 +509,7 @@ export class IpWhitelistService {
         [userId, dhanClientId, error],
       );
     } catch (err: any) {
-      console.error("[IpWhitelistService] DB error persist failed:", err?.message);
+      logError("[IpWhitelistService] DB error persist failed:", err?.message);
     }
   }
 }

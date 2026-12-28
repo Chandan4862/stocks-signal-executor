@@ -10,6 +10,7 @@ import type { UserService } from "../../modules/user/userService";
 import type { CredentialVault, BrokerCredentials } from "../../modules/auth/credentialVault";
 import { BrokerRegistry } from "../../modules/broker/brokerRegistry";
 import { mintAndStoreSessionToken } from "../../modules/broker/sessionToken";
+import { logWarn } from "../../services/logger";
 
 export class OnboardingHandler {
   constructor(
@@ -251,7 +252,7 @@ export class OnboardingHandler {
     try {
       await mintAndStoreSessionToken(fresh, this.vault, this.redis);
     } catch (err: any) {
-      console.warn(`Failed to mint broker token after setup for user ${userId}: ${err?.message}`);
+      logWarn(`Failed to mint broker token after setup for user ${userId}: ${err?.message}`);
     }
   }
 

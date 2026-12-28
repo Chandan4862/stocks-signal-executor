@@ -1,0 +1,38 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Node: Remote Attach stock_app (Docker)",
+      "type": "node",
+      "request": "attach",
+      "port": 9234,
+      "address": "localhost",
+      "localRoot": "${workspaceFolder}",
+      "remoteRoot": "/app",
+      "restart": true,
+      "sourceMaps": true,
+      "skipFiles": ["<node_internals>/**"]
+    },
+    {
+      "name": "Node: Remote Attach stock_worker (Docker)",
+      "type": "node",
+      "request": "attach",
+      "port": 9235,
+      "address": "localhost",
+      "localRoot": "${workspaceFolder}",
+      "remoteRoot": "/app",
+      "restart": true,
+      "sourceMaps": true,
+      "skipFiles": ["<node_internals>/**"]
+    }
+  ],
+  "compounds": [
+    {
+      "name": "Node: Remote Attach stock_app + stock_worker (Docker)",
+      "configurations": [
+        "Node: Remote Attach stock_app (Docker)",
+        "Node: Remote Attach stock_worker (Docker)"
+      ]
+    }
+  ]
+}

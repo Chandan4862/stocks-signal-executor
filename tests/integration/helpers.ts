@@ -298,7 +298,6 @@ export async function dropTestDb() {
 
 export async function cleanTables(store: StateStore) {
   await store.pg.query("DELETE FROM pnl_records");
-  await store.pg.query("DELETE FROM audit_logs");
   await store.pg.query("DELETE FROM idempotency");
   await store.pg.query("DELETE FROM trades");
   await store.pg.query("DELETE FROM app_config");

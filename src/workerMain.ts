@@ -6,7 +6,7 @@
 
 import "dotenv/config";
 import { Pool } from "pg";
-import { initLogger } from "./services/logger";
+import { initLogger, logError, logInfo } from "./services/logger";
 import { loadConfig } from "./config";
 import { createBullMQConnection } from "./services/redisProvider";
 import { DEFAULT_JOB_OPTIONS, QUEUE_NAMES } from "./queues/queueRegistry";
@@ -23,7 +23,7 @@ initLogger("worker");
 
 async function main() {
   const config = loadConfig();
-  console.log("[Worker] Starting worker process...");
+  logInfo("[Worker] Starting worker process...");
 
   // ── Postgres connection pool ──
   const pool = new Pool({
@@ -40,7 +40,7 @@ async function main() {
   // Verify DB connectivity
   const client = await pool.connect();
   client.release();
-  console.log("[Worker] PostgreSQL connected");
+  logInfo("[Worker] PostgreSQL connected");
 
   // ── Redis connections (BullMQ needs separate connections per worker) ──
   const tradeExecConn = createBullMQConnection(config);
@@ -50,7 +50,7 @@ async function main() {
   const tokenConn = createBullMQConnection(config);
   const ipSyncConn = createBullMQConnection(config);
   const queueConn = createBullMQConnection(config);
-  console.log("[Worker] Redis connections created");
+  logInfo("[Worker] Redis connections created");
 
   // ── Notification queue (for DLQ alerts from other workers) ──
   const notificationQueue = new Queue<NotificationJob>(QUEUE_NAMES.NOTIFICATION, {
@@ -88,12 +88,12 @@ async function main() {
     createIpSyncWorker(ipSyncConn, config, pool, notificationQueue),
   ];
 
-  console.log(`[Worker] ${workers.length} workers started`);
-  console.log(`[Worker] Listening on queues: ${Object.values(QUEUE_NAMES).join(", ")}`);
+  logInfo(`[Worker] ${workers.length} workers started`);
+  logInfo(`[Worker] Listening on queues: ${Object.values(QUEUE_NAMES).join(", ")}`);
 
   // ── Graceful shutdown ──
   const shutdown = async (signal: string) => {
-    console.log(`\n[Worker] ${signal} received, shutting down...`);
+    logInfo(`\n[Worker] ${signal} received, shutting down...`);
 
     for (const w of workers) {
       await w.close();
@@ -111,7 +111,7 @@ async function main() {
     ipSyncConn.disconnect();
     queueConn.disconnect();
 
-    console.log("[Worker] Shutdown complete");
+    logInfo("[Worker] Shutdown complete");
     process.exit(0);
   };
 
@@ -120,6 +120,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error("[Worker] Fatal boot error:", err);
+  logError("[Worker] Fatal boot error:", err);
   process.exit(1);
 });

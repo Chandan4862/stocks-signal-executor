@@ -215,9 +215,11 @@ export class TradeEntryService {
 
     const resolved =
       (await broker.resolveInstrument(symbol)) ??
-      (await instrumentLookup.resolveSecurityId(symbol).then((securityId) =>
-        securityId ? { instrumentId: securityId, tradingSymbol: symbol } : null,
-      ));
+      (await instrumentLookup
+        .resolveSecurityId(symbol)
+        .then((securityId) =>
+          securityId ? { instrumentId: securityId, tradingSymbol: symbol } : null,
+        ));
     const securityId = resolved?.instrumentId;
     if (!securityId) {
       await audit.error(LifecycleEvents.ERROR_OCCURRED, {
@@ -248,7 +250,7 @@ export class TradeEntryService {
     const perTradeCapital = (at as any)?.meta?.max_capital ?? configSvc.perTradeCapital;
     const qty = qtyResolver.deriveQty(entryPrice, Number(perTradeCapital));
     if (!qty || qty <= 0) {
-      audit.record(LifecycleEvents.ERROR_OCCURRED, {
+      audit.record(LifecycleEvents.SKIP_TRADE, {
         id,
         reason: "Derived quantity is 0",
         entryPrice,

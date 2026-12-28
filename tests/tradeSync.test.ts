@@ -120,10 +120,6 @@ function createStore(
           if (sql.includes("INTO trades") || sql.includes("UPDATE trades")) {
             return { rows: [] } as any;
           }
-          // Audit log insert
-          if (sql.includes("INTO audit_logs")) {
-            return { rows: [] } as any;
-          }
           return { rows: [] } as any;
         },
       };

@@ -35,7 +35,16 @@ services:
       - .:/app
       - node_modules:/app/node_modules
       - ./logs:/app/logs
-    command: ["sh", "-lc", "[ -d node_modules ] || npm ci; npm run migrate:up && npm run dev:watch"]
+    ports:
+      - "9234:9234"
+    # Inspect the ts-node child only. NODE_OPTIONS would also bind nodemon to 9234.
+    # Host ports 9231/9232 are commonly used by other local services.
+    command:
+      [
+        "sh",
+        "-lc",
+        "[ -d node_modules ] || npm ci; npm run migrate:up && NODE_ENV=development npx nodemon --watch src --ext ts,js,json --ignore dist --signal SIGTERM --exec 'node --inspect=0.0.0.0:9234 -r ts-node/register src/index.ts'",
+      ]
     depends_on:
       stock_postgres:
         condition: service_healthy
@@ -70,11 +79,13 @@ services:
       - .:/app
       - node_modules:/app/node_modules
       - ./logs:/app/logs
+    ports:
+      - "9235:9235"
     command:
       [
         "sh",
         "-lc",
-        "[ -d node_modules ] || npm ci; npx nodemon --exec 'npx ts-node src/workerMain.ts' --ext ts --watch src",
+        "[ -d node_modules ] || npm ci; npx nodemon --exec 'node --inspect=0.0.0.0:9235 -r ts-node/register src/workerMain.ts' --ext ts --watch src --signal SIGTERM",
       ]
     depends_on:
       stock_postgres:

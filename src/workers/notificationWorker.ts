@@ -15,7 +15,7 @@ import type { Pool } from "pg";
 import type { NotificationJob } from "../queues/jobs";
 import { QUEUE_NAMES } from "../queues/queueRegistry";
 import { UserRepository } from "../modules/user/userRepository";
-import { runWithLogContext } from "../services/logger";
+import { logError, runWithLogContext } from "../services/logger";
 
 export interface TelegramSender {
   sendMessage(chatId: string, text: string, parseMode?: string): Promise<void>;
@@ -78,10 +78,7 @@ export function createNotificationWorker(
 
   worker.on("failed", (job, err) => {
     runWithLogContext({ userId: job?.data.userId }, () => {
-      console.error(
-        `[NotifWorker] Job ${job?.id} failed (attempt ${job?.attemptsMade}):`,
-        err.message,
-      );
+      logError(`[NotifWorker] Job ${job?.id} failed (attempt ${job?.attemptsMade}):`, err.message);
     });
   });
 

@@ -11,6 +11,9 @@
 import "dotenv/config";
 import axios from "axios";
 import { Client } from "pg";
+import { initLogger, logError, logInfo } from "../services/logger";
+
+initLogger("app");
 
 const INSTRUMENT_URL = "https://api.dhan.co/v2/instrument/NSE_EQ";
 
@@ -145,16 +148,16 @@ async function batchInsert(pg: Client, rows: InstrumentRow[]): Promise<number> {
     process.stdout.write(`\r  Inserted ${inserted} / ${rows.length} rows`);
   }
 
-  console.log(); // newline after progress
+  logInfo(""); // newline after progress
   return inserted;
 }
 
 // ─── Main ─────────────────────────────────────────────────────────────
 
 async function main(): Promise<void> {
-  console.log("╔═══════════════════════════════════════════════════╗");
-  console.log("║  Dhan NSE_EQ Instrument List → Postgres Loader    ║");
-  console.log("╚═══════════════════════════════════════════════════╝\n");
+  logInfo("╔═══════════════════════════════════════════════════╗");
+  logInfo("║  Dhan NSE_EQ Instrument List → Postgres Loader    ║");
+  logInfo("╚═══════════════════════════════════════════════════╝\n");
 
   // 1. Connect to Postgres
   const pg = new Client({
@@ -166,49 +169,49 @@ async function main(): Promise<void> {
   });
 
   await pg.connect();
-  console.log("✔ Connected to Postgres\n");
+  logInfo("✔ Connected to Postgres\n");
 
   try {
     // 3. Fetch CSV
-    console.log(`⏳ Fetching CSV from ${INSTRUMENT_URL} ...`);
+    logInfo(`⏳ Fetching CSV from ${INSTRUMENT_URL} ...`);
     const { data: csvText } = await axios.get<string>(INSTRUMENT_URL, {
       responseType: "text",
       timeout: 60_000, // 60s — file can be large
     });
-    console.log(`✔ Downloaded ${(csvText.length / 1024).toFixed(1)} KB\n`);
+    logInfo(`✔ Downloaded ${(csvText.length / 1024).toFixed(1)} KB\n`);
 
     // 4. Parse
-    console.log("⏳ Parsing CSV ...");
+    logInfo("⏳ Parsing CSV ...");
     const rows = parseCsv(csvText);
-    console.log(`✔ Parsed ${rows.length} instrument rows\n`);
+    logInfo(`✔ Parsed ${rows.length} instrument rows\n`);
 
     if (rows.length === 0) {
-      console.log("⚠ No rows to insert — exiting.");
+      logInfo("⚠ No rows to insert — exiting.");
       return;
     }
 
     // 5. Truncate old data & insert fresh
-    console.log("⏳ Truncating existing instrument_list_nse_eq data ...");
+    logInfo("⏳ Truncating existing instrument_list_nse_eq data ...");
     await pg.query("TRUNCATE TABLE instrument_list_nse_eq RESTART IDENTITY");
-    console.log("✔ Table truncated\n");
+    logInfo("✔ Table truncated\n");
 
-    console.log("⏳ Inserting rows ...");
+    logInfo("⏳ Inserting rows ...");
     const count = await batchInsert(pg, rows);
-    console.log(`\n✔ Successfully loaded ${count} instruments into instrument_list_nse_eq`);
+    logInfo(`\n✔ Successfully loaded ${count} instruments into instrument_list_nse_eq`);
 
     // 6. Quick sanity check
     const { rows: sample } = await pg.query(
       "SELECT security_id, underlying_symbol, display_name FROM instrument_list_nse_eq LIMIT 5",
     );
-    console.log("\n📋 Sample rows:");
-    console.table(sample);
+    logInfo("\n📋 Sample rows:");
+    logInfo(JSON.stringify(sample, null, 2));
   } finally {
     await pg.end();
-    console.log("\n✔ Postgres connection closed");
+    logInfo("\n✔ Postgres connection closed");
   }
 }
 
 main().catch((err) => {
-  console.error("\n✖ Fatal error:", err);
+  logError("\n✖ Fatal error:", err);
   process.exit(1);
 });

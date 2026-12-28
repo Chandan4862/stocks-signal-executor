@@ -135,10 +135,6 @@ function createStore(cfg: any, localTrades: Record<number, any> = {}) {
           if (sql.includes("INTO pnl_records")) {
             return { rows: [] } as any;
           }
-          // Audit log insert
-          if (sql.includes("INTO audit_logs")) {
-            return { rows: [] } as any;
-          }
           return { rows: [] } as any;
         },
       };

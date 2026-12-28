@@ -17,7 +17,7 @@ import { QUEUE_NAMES } from "../queues/queueRegistry";
 import { IpWhitelistService } from "../services/ipWhitelistService";
 import { AuditLogService } from "../services/auditLogService";
 import { UserRepository } from "../modules/user/userRepository";
-import { runWithLogContext } from "../services/logger";
+import { logError, runWithLogContext } from "../services/logger";
 
 function getDhanBaseUrl(cfg: AppConfig): string {
   return process.env.DHAN_API_BASE_URL
@@ -98,10 +98,7 @@ export function createIpSyncWorker(
 
   worker.on("failed", (job, err) => {
     runWithLogContext({ userId: job?.data.userId }, () => {
-      console.error(
-        `[IpSyncWorker] Job ${job?.id} failed (attempt ${job?.attemptsMade}):`,
-        err.message,
-      );
+      logError(`[IpSyncWorker] Job ${job?.id} failed (attempt ${job?.attemptsMade}):`, err.message);
     });
   });
 

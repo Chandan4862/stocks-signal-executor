@@ -12,6 +12,7 @@ import { StateStore } from "./stateStore";
 import { AuditLogService } from "./auditLogService";
 import { LifecycleEvents, TradeState } from "../enums/trade";
 import { DhanApiError } from "./dhanService";
+import { logError } from "./logger";
 
 export interface SellAndCloseOptions {
   store: StateStore;
@@ -224,7 +225,7 @@ export class TradeHelpers {
         ],
       );
     } catch (err: any) {
-      console.error("recordPnl failed:", err?.message);
+      logError("recordPnl failed:", err?.message);
     }
   }
 

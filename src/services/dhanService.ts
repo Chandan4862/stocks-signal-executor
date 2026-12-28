@@ -301,7 +301,7 @@ export class DhanService {
         const method = config.method?.toUpperCase() || "GET";
         const url = `${config.baseURL || ""}${config.url || ""}`;
 
-        // Log API call to audit_logs
+        // Log API call to the audit file stream
         this.audit
           .info(LifecycleEvents.DHAN_API_CALL, {
             method,

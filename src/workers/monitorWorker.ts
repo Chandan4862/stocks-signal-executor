@@ -23,7 +23,7 @@ import { UserRepository } from "../modules/user/userRepository";
 import { BrokerRegistry } from "../modules/broker/brokerRegistry";
 
 import type { Queue } from "bullmq";
-import { runWithLogContext } from "../services/logger";
+import { logError, runWithLogContext } from "../services/logger";
 
 export function createMonitorWorker(
   connection: Redis,
@@ -95,7 +95,7 @@ export function createMonitorWorker(
 
   worker.on("failed", (job, err) => {
     runWithLogContext({ userId: job?.data.userId }, () => {
-      console.error(
+      logError(
         `[MonitorWorker] Job ${job?.id} failed (attempt ${job?.attemptsMade}):`,
         err?.message,
       );

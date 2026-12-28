@@ -11,6 +11,7 @@
 
 import { Telegraf } from "telegraf";
 import { AuditLogService } from "./auditLogService";
+import { logInfo, logWarn } from "./logger";
 import { LifecycleEvents } from "../enums/trade";
 import type { UserResolverMiddleware, UserContext } from "../telegram/middleware/userResolver";
 import type { OnboardingHandler } from "../telegram/handlers/onboardingHandler";
@@ -229,7 +230,7 @@ export class TelegramService {
         })
         .catch(() => {});
     } else {
-      console.warn(`TelegramService [${action}]:`, message, err?.message ?? "");
+      logWarn(`TelegramService [${action}]:`, message, err?.message ?? "");
     }
   }
 
@@ -243,7 +244,7 @@ export class TelegramService {
         })
         .catch(() => {});
     } else {
-      console.log(`TelegramService [${action}]:`, message);
+      logInfo(`TelegramService [${action}]:`, message);
     }
   }
 }

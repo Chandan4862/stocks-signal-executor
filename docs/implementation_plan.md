@@ -131,7 +131,6 @@ Shared schema with `user_id` on tenant tables.
 | `trades`                    | One row per signal id; `user_id` column; PK is still `id`                               |
 | `idempotency`               | PK `(user_id, action_key)`                                                              |
 | `reco_scan_log`             | Per-user scan outcomes                                                                  |
-| `audit_logs`                | Event journal; `user_id` nullable                                                       |
 | `pnl_records`               | Realized PnL                                                                            |
 | `postback_log`              | Dhan webhook payloads                                                                   |
 | `instrument_list_nse_eq`    | Global instrument catalog                                                               |

@@ -5,6 +5,7 @@
 
 import Redis from "ioredis";
 import type { AppConfig } from "../config/schema";
+import { logError, logInfo } from "./logger";
 
 let _redis: Redis | null = null;
 
@@ -29,11 +30,11 @@ export function getRedis(cfg: AppConfig): Redis {
   });
 
   _redis.on("error", (err) => {
-    console.error("Redis connection error:", err.message);
+    logError("Redis connection error:", err.message);
   });
 
   _redis.on("connect", () => {
-    console.log(`Redis connected: ${cfg.redis.host}:${cfg.redis.port}/${cfg.redis.db}`);
+    logInfo(`Redis connected: ${cfg.redis.host}:${cfg.redis.port}/${cfg.redis.db}`);
   });
 
   return _redis;

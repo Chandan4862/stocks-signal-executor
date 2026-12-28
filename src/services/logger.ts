@@ -1,6 +1,9 @@
 /*
   Process logger: daily files with 7-day retention, optional console output,
   and userId from AsyncLocalStorage when a user is in context.
+
+  App/worker process logs stay human-readable. Audit events go to a separate
+  JSON stream: logs/audit-%DATE%.log
 */
 
 import fs from "fs";
@@ -15,9 +18,21 @@ export interface LogContext {
   userId?: number;
 }
 
+export type AuditLevel = "DEBUG" | "INFO" | "WARN" | "ERROR" | "CRITICAL";
+
+export interface AuditEventInput {
+  level: AuditLevel;
+  event: string;
+  userId?: number | null;
+  tradeId?: number | string | null;
+  payload: Record<string, unknown>;
+}
+
 const logContext = new AsyncLocalStorage<LogContext>();
 
 let logger: winston.Logger | null = null;
+let auditLogger: winston.Logger | null = null;
+let processRole: "app" | "worker" | null = null;
 let consolePatched = false;
 
 const originalConsole = {
@@ -62,6 +77,11 @@ function resolveFilename(role: "app" | "worker"): string {
   return `${role}-%DATE%.log`;
 }
 
+function retentionMaxFiles(): string {
+  const retentionDays = Number(process.env.LOG_RETENTION_DAYS || 7);
+  return `${Number.isFinite(retentionDays) && retentionDays > 0 ? retentionDays : 7}d`;
+}
+
 function patchConsole(): void {
   if (consolePatched) return;
   consolePatched = true;
@@ -81,19 +101,44 @@ function patchConsole(): void {
   console.error = (...args: unknown[]) => write("error", args);
 }
 
+function writeProcessLog(level: "info" | "warn" | "error", args: unknown[]): void {
+  const message = util.format(...args);
+  if (logger) {
+    logger.log(level, message);
+    return;
+  }
+  // Use the live console so unit tests that spy on console.* still observe writes.
+  if (level === "info") console.log(message);
+  else if (level === "warn") console.warn(message);
+  else console.error(message);
+}
+
+export function logInfo(...args: unknown[]): void {
+  writeProcessLog("info", args);
+}
+
+export function logWarn(...args: unknown[]): void {
+  writeProcessLog("warn", args);
+}
+
+export function logError(...args: unknown[]): void {
+  writeProcessLog("error", args);
+}
+
 export function initLogger(role: "app" | "worker"): winston.Logger {
   if (logger) return logger;
 
+  processRole = role;
   const logDir = resolveLogDir();
   fs.mkdirSync(logDir, { recursive: true });
 
-  const retentionDays = Number(process.env.LOG_RETENTION_DAYS || 7);
+  const maxFiles = retentionMaxFiles();
   const transports: winston.transport[] = [
     new DailyRotateFile({
       dirname: logDir,
       filename: resolveFilename(role),
       datePattern: "YYYY-MM-DD",
-      maxFiles: `${Number.isFinite(retentionDays) && retentionDays > 0 ? retentionDays : 7}d`,
+      maxFiles,
       maxSize: "20m",
       zippedArchive: true,
     }),
@@ -109,8 +154,59 @@ export function initLogger(role: "app" | "worker"): winston.Logger {
     transports,
   });
 
+  auditLogger = winston.createLogger({
+    level: "debug",
+    format: winston.format.printf((info) =>
+      typeof info.message === "string" ? info.message : util.format(info.message),
+    ),
+    transports: [
+      new DailyRotateFile({
+        dirname: logDir,
+        filename: "audit-%DATE%.log",
+        datePattern: "YYYY-MM-DD",
+        maxFiles,
+        maxSize: "20m",
+        zippedArchive: true,
+      }),
+    ],
+  });
+
   patchConsole();
   return logger;
+}
+
+export function writeAuditEvent(entry: AuditEventInput): void {
+  if (!auditLogger) return;
+
+  const contextUserId = logContext.getStore()?.userId;
+  const userId =
+    entry.userId != null && entry.userId > 0
+      ? entry.userId
+      : contextUserId != null && contextUserId > 0
+        ? contextUserId
+        : null;
+
+  const line = JSON.stringify({
+    ts: formatIstTimestamp(),
+    role: processRole,
+    category: "audit",
+    level: entry.level,
+    event: entry.event,
+    userId,
+    tradeId: entry.tradeId ?? null,
+    payload: entry.payload,
+  });
+
+  const winstonLevel =
+    entry.level === "DEBUG"
+      ? "debug"
+      : entry.level === "WARN"
+        ? "warn"
+        : entry.level === "ERROR" || entry.level === "CRITICAL"
+          ? "error"
+          : "info";
+
+  auditLogger.log(winstonLevel, line);
 }
 
 export function runWithLogContext<T>(context: LogContext, fn: () => T): T {

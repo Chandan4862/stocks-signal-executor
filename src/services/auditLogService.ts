@@ -2,11 +2,11 @@
  AuditLogService: Centralized event journal with level-based routing.
 
  Routing matrix:
-   DEBUG    → console only
-   INFO     → console + Postgres
-   WARN     → console + Postgres
-   ERROR    → console + Postgres + notification queue (→ Logger Group)
-   CRITICAL → console + Postgres + notification queue (→ Logger Group)
+   DEBUG    → audit file only
+   INFO     → audit file
+   WARN     → audit file
+   ERROR    → audit file + notification queue (→ Logger Group)
+   CRITICAL → audit file + notification queue (→ Logger Group)
 
  Notifications are enqueued to BullMQ (never sent directly).
  The NotificationWorker is the sole Telegram sender.
@@ -16,6 +16,7 @@ import type { Client, Pool } from "pg";
 import type { Queue } from "bullmq";
 import { LifecycleEvents, LogLevel } from "../enums/trade";
 import type { NotificationJob } from "../queues/jobs";
+import { logError, writeAuditEvent, type AuditLevel } from "./logger";
 
 const LEVEL_LABELS: Record<LogLevel, string> = {
   [LogLevel.DEBUG]: "DEBUG",
@@ -61,11 +62,11 @@ export class AuditLogService {
    * Record an event with a specific log level.
    *
    * Routing:
-   *   DEBUG    → console only
-   *   INFO     → console + DB
-   *   WARN     → console + DB
-   *   ERROR    → console + DB + notification queue
-   *   CRITICAL → console + DB + notification queue
+   *   DEBUG    → audit file only
+   *   INFO     → audit file
+   *   WARN     → audit file
+   *   ERROR    → audit file + notification queue
+   *   CRITICAL → audit file + notification queue
    */
   async record(
     event: LifecycleEvents,
@@ -73,25 +74,17 @@ export class AuditLogService {
     level: LogLevel = LogLevel.INFO,
   ): Promise<void> {
     const tradeId = payload.id ?? null;
-    const label = LEVEL_LABELS[level];
+    const label = LEVEL_LABELS[level] as AuditLevel;
 
-    // 1. Always log to console
-    const consoleFn =
-      level >= LogLevel.ERROR ? console.error : level >= LogLevel.WARN ? console.warn : console.log;
-    consoleFn(`[${label}] ${event}`, payload);
+    writeAuditEvent({
+      level: label,
+      event,
+      userId: this.userId,
+      tradeId,
+      payload,
+    });
 
-    // 2. Write to Postgres (skip for DEBUG)
-    if (this.pg && level >= LogLevel.INFO) {
-      try {
-        await this.pg.query(
-          `INSERT INTO audit_logs (trade_id, event, level, payload, user_id) VALUES ($1, $2, $3, $4, $5)`,
-          [tradeId, event, label, JSON.stringify(payload), this.userId],
-        );
-      } catch (err: any) {
-        console.error("AuditLogService: DB write failed:", err?.message);
-      }
-    }
-    // 3. Enqueue ERROR/CRITICAL diagnostics to the Logger Group
+    // Enqueue ERROR/CRITICAL diagnostics to the Logger Group
     if (this.notifQueue && level >= LogLevel.ERROR) {
       try {
         const emoji = LEVEL_EMOJI[level];
@@ -105,7 +98,7 @@ export class AuditLogService {
         });
       } catch (err: any) {
         // Queue failure should never break the main flow
-        console.error("AuditLogService: Queue write failed:", err?.message);
+        logError("AuditLogService: Queue write failed:", err?.message);
       }
     }
   }

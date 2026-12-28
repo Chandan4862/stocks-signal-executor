@@ -1,4 +1,5 @@
 import type { NormalizedOrderStatus } from "./brokerPort";
+import { logWarn } from "../../services/logger";
 
 const PENDING = new Set([
   "PENDING",
@@ -42,7 +43,7 @@ export function isKnownOrderStatus(raw: unknown): boolean {
 export function logUnknownOrderStatus(broker: string, raw: unknown): void {
   if (raw == null || String(raw).trim() === "") return;
   if (isKnownOrderStatus(raw)) return;
-  console.warn(`[${broker}] Unknown order status treated as PENDING: ${String(raw)}`);
+  logWarn(`[${broker}] Unknown order status treated as PENDING: ${String(raw)}`);
 }
 
 export function normalizeOrderStatus(raw: unknown): NormalizedOrderStatus {

@@ -13,6 +13,7 @@
 */
 
 import type { Client, Pool } from "pg";
+import { logError } from "./logger";
 
 /** All recognised config keys and their default values. */
 const DEFAULTS: Record<string, string> = {
@@ -62,7 +63,7 @@ export class ConfigService {
         this.cache.set(row.key, row.value);
       }
     } catch (err: any) {
-      console.error("ConfigService: failed to load from DB, using defaults:", err?.message);
+      logError("ConfigService: failed to load from DB, using defaults:", err?.message);
     }
   }
 
@@ -83,7 +84,7 @@ export class ConfigService {
         this.cache.set(row.key, row.value);
       }
     } catch (err: any) {
-      console.error(`ConfigService: failed to load user_config for user ${userId}:`, err?.message);
+      logError(`ConfigService: failed to load user_config for user ${userId}:`, err?.message);
     }
   }
 

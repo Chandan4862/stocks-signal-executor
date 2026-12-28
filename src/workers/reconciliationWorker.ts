@@ -24,7 +24,7 @@ import { BrokerRegistry } from "../modules/broker/brokerRegistry";
 import type { ClosedTrade } from "../models/closedTrade";
 
 import type { Queue } from "bullmq";
-import { runWithLogContext } from "../services/logger";
+import { logError, runWithLogContext } from "../services/logger";
 
 export function createReconciliationWorker(
   connection: Redis,
@@ -102,10 +102,7 @@ export function createReconciliationWorker(
 
   worker.on("failed", (job, err) => {
     runWithLogContext({ userId: job?.data.userId }, () => {
-      console.error(
-        `[ReconWorker] Job ${job?.id} failed (attempt ${job?.attemptsMade}):`,
-        err?.message,
-      );
+      logError(`[ReconWorker] Job ${job?.id} failed (attempt ${job?.attemptsMade}):`, err?.message);
     });
   });
 

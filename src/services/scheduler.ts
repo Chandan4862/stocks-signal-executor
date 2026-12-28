@@ -30,7 +30,7 @@ import { ConfigService } from "./configService";
 import { TelegramService } from "./telegramService";
 import { LifecycleEvents } from "../enums/trade";
 import { UserRepository } from "../modules/user/userRepository";
-import { runWithLogContext } from "./logger";
+import { logError, logInfo, runWithLogContext } from "./logger";
 import { QUEUE_NAMES, type QueueName } from "../queues/queueRegistry";
 import {
   makeJobId,
@@ -99,7 +99,7 @@ export class Scheduler {
     // 6. Schedule daily token renewal at 08:00 IST
     this.scheduleTokenRenewal();
 
-    console.log(
+    logInfo(
       `Scheduler started (enqueue-only mode):\n` +
         `  Market check:    09:00 IST\n` +
         `  Token renewal:   08:00 IST\n` +
@@ -185,7 +185,7 @@ export class Scheduler {
 
   private async enqueueTradeEntry(): Promise<void> {
     if (this.marketClosedToday) {
-      console.log("  ⏸ Trade scan skipped (market closed today)");
+      logInfo("  ⏸ Trade scan skipped (market closed today)");
       return;
     }
 
@@ -263,7 +263,7 @@ export class Scheduler {
 
   private async enqueueMonitorJobs(phase: "PENDING_ENTRIES" | "ENTERED_TRADES"): Promise<void> {
     if (this.marketClosedToday) {
-      console.log(`  ⏸ Monitor (${phase}) skipped (market closed today)`);
+      logInfo(`  ⏸ Monitor (${phase}) skipped (market closed today)`);
       return;
     }
 
@@ -294,7 +294,7 @@ export class Scheduler {
       });
     }
 
-    console.log(`  📤 Enqueued ${phase} monitor jobs for ${users.length} users`);
+    logInfo(`  📤 Enqueued ${phase} monitor jobs for ${users.length} users`);
   }
 
   /* ------------------------------------------------------------------ */
@@ -303,7 +303,7 @@ export class Scheduler {
 
   private async executeClosedTradesScan(): Promise<void> {
     if (this.marketClosedToday) {
-      console.log("  ⏸ Closed trades scan skipped (market closed today)");
+      logInfo("  ⏸ Closed trades scan skipped (market closed today)");
       return;
     }
 
@@ -387,7 +387,7 @@ export class Scheduler {
   }
 
   private async enqueueTokenRenewalJobs(): Promise<void> {
-    console.log("Enqueuing token renewal jobs for all active users");
+    logInfo("Enqueuing token renewal jobs for all active users");
     const userRepo = new UserRepository(this.store.pool);
     const users = await userRepo.getActiveUsers();
     const tokenQueue = this.queues.get(QUEUE_NAMES.TOKEN_RENEWAL);
@@ -435,7 +435,7 @@ export class Scheduler {
       this.marketClosedToday = result.closed;
 
       if (result.closed) {
-        console.log(`📅 Market closed today: ${result.reason}`);
+        logInfo(`📅 Market closed today: ${result.reason}`);
 
         if (result.type === "holiday") {
           const today = DateTime.now().setZone("Asia/Kolkata").toFormat("dd-MMM-yyyy");
@@ -451,11 +451,11 @@ export class Scheduler {
           }
         }
       } else {
-        console.log("✅ Market open today — all schedules active");
+        logInfo("✅ Market open today — all schedules active");
       }
     } catch (err: any) {
       this.marketClosedToday = false;
-      console.error("Market closed check failed (assuming open):", err?.message);
+      logError("Market closed check failed (assuming open):", err?.message);
     }
   }
 
@@ -556,7 +556,7 @@ export class Scheduler {
     }
 
     const hoursUntil = ((target.toMillis() - Date.now()) / 3600000).toFixed(1);
-    console.log(
+    logInfo(
       `  ${label} scheduled in ${hoursUntil}h (${target.toFormat("dd/MM/yyyy, hh:mm:ss a")} IST)`,
     );
   }

@@ -9,6 +9,7 @@ import {
 } from "../../services/dhanService";
 import { InstrumentLookupService } from "../../services/instrumentLookupService";
 import { AuditLogService } from "../../services/auditLogService";
+import { logWarn } from "../../services/logger";
 import { BrokerApiError } from "./brokerApiError";
 import type {
   BrokerHolding,
@@ -191,7 +192,7 @@ function mapDhanRegularOrder(order: DhanOrder): BrokerOrder {
 function mapDhanHolding(holding: DhanHolding): BrokerHolding {
   let lastTradedPrice = holding.lastTradedPrice;
   if (!Number.isFinite(lastTradedPrice) || lastTradedPrice <= 0) {
-    console.warn(`Dhan holding ${holding.tradingSymbol} is missing lastTradedPrice`);
+    logWarn(`Dhan holding ${holding.tradingSymbol} is missing lastTradedPrice`);
     lastTradedPrice = 0;
   }
   return {

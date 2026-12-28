@@ -23,7 +23,7 @@ import { StateStore } from "../services/stateStore";
 import { ConfigService } from "../services/configService";
 import { UserRepository } from "../modules/user/userRepository";
 import { BrokerRegistry } from "../modules/broker/brokerRegistry";
-import { runWithLogContext } from "../services/logger";
+import { logError, runWithLogContext } from "../services/logger";
 
 export function createTradeExecutionWorker(
   connection: Redis,
@@ -117,7 +117,7 @@ export function createTradeExecutionWorker(
   worker.on("failed", async (job, err) => {
     if (job && err && job.attemptsMade >= (job.opts.attempts ?? 3)) {
       await runWithLogContext({ userId: job.data.userId }, async () => {
-        console.error(
+        logError(
           `[TradeExecWorker] Job ${job.id} permanently failed after ${job.attemptsMade} attempts:`,
           err.message,
         );

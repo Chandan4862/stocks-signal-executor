@@ -21,6 +21,7 @@ import type { AppConfig } from "../../config/schema";
 import { DateTime } from "luxon";
 import { BrokerRegistry } from "../../modules/broker/brokerRegistry";
 import { mintAndStoreSessionToken } from "../../modules/broker/sessionToken";
+import { logWarn } from "../../services/logger";
 import type { CredentialVault } from "../../modules/auth/credentialVault";
 
 export class TradingHandler {
@@ -63,7 +64,7 @@ export class TradingHandler {
         await mintAndStoreSessionToken(user, this.vault, this.redis);
         token = await this.redis.get(`token:${user.id}`);
       } catch (err: any) {
-        console.warn(`Failed to mint broker token on /enable for user ${user.id}: ${err?.message}`);
+        logWarn(`Failed to mint broker token on /enable for user ${user.id}: ${err?.message}`);
       }
     }
 
