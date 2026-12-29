@@ -297,7 +297,11 @@ describe("Alerts-Only menus, formatters, and admin controls", () => {
     const redis = {
       ttl: vi.fn(async (key: string) => (key === "token:1" ? 14 * 3600 + 12 * 60 : -2)),
     } as any;
-    const tokenQueue = { add: vi.fn(async () => ({})) };
+    const tokenQueue = {
+      add: vi.fn(
+        async (_name: string, _data: Record<string, any>, _opts?: Record<string, any>) => ({}),
+      ),
+    };
     const queues = new Map<string, any>([["token-renewal", tokenQueue]]);
 
     const admin = new AdminHandler(pool, "-100999", "999", redis, queues);
