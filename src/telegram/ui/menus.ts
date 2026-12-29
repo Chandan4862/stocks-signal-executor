@@ -182,10 +182,6 @@ export function buildMainMenu(user: {
   const toggleBtn = user.trading_enabled
     ? Markup.button.callback("⏸ Pause Trading", CALLBACKS.TRADE_DISABLE)
     : Markup.button.callback("▶ Enable Trading", CALLBACKS.TRADE_ENABLE);
-  const ipBtn =
-    String(user.broker || "dhan").toLowerCase() === "dhan"
-      ? Markup.button.callback("📡 IP Status", CALLBACKS.IP_STATUS)
-      : Markup.button.callback("ℹ️ IP Guide", CALLBACKS.IP_GUIDE);
 
   return screen(
     `<b>Auto-Trading Bot</b> (${brokerName} • ${stateLabel})\n\nChoose an option below.`,
@@ -195,7 +191,7 @@ export function buildMainMenu(user: {
         Markup.button.callback("🔌 Broker", CALLBACKS.BROKER_INFO),
         Markup.button.callback("⚙️ Settings", CALLBACKS.CONFIG_VIEW),
       ],
-      [ipBtn, Markup.button.callback("🔄 Actions", CALLBACKS.TRADE_ACTIONS)],
+      [Markup.button.callback("🔄 Actions", CALLBACKS.TRADE_ACTIONS)],
     ],
   );
 }
@@ -420,10 +416,7 @@ export function buildBrokerDetailsScreen(params: {
       `Connection: ${connectionLine}\n` +
       `Auto-renew: ${params.autoRenew ? "✅ Active" : "❌ Not set up"}`,
     [
-      [
-        Markup.button.callback("✅ Check Now", CALLBACKS.BROKER_CHECK),
-        Markup.button.callback("🔄 Renew Token", CALLBACKS.BROKER_RENEW_TOKEN),
-      ],
+      [Markup.button.callback("✅ Check Now", CALLBACKS.BROKER_CHECK)],
       [
         Markup.button.callback("🔑 Update Creds", CALLBACKS.BROKER_RECONNECT),
         Markup.button.callback("🔁 Switch Broker", CALLBACKS.BROKER_SWITCH_PROMPT),

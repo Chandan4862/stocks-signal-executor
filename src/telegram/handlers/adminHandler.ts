@@ -10,14 +10,18 @@
     /alert_limit default <n>                  — set global max_daily_alerts (0 = unlimited)
     /alert_limit <id|@username|chat_id> <n>   — set per-user max_daily_alerts override
     /alert_limit <id|@username|chat_id> reset — clear per-user override
+    /renew_tokens [id1,id2,...]               — check status & enqueue token-renewal jobs
 */
 
 import type { Pool } from "pg";
+import type Redis from "ioredis";
+import type { Queue } from "bullmq";
 import type { UserContext } from "../middleware/userResolver";
-import { UserRepository } from "../../modules/user/userRepository";
+import { UserRepository, type UserRow } from "../../modules/user/userRepository";
 import { ConfigService } from "../../services/configService";
 import { AlertDispatchService } from "../../services/alertDispatchService";
-import { todayKey } from "../../queues/jobs";
+import { makeJobId, todayKey, type TokenRenewalJob } from "../../queues/jobs";
+import { QUEUE_NAMES } from "../../queues/queueRegistry";
 import {
   CALLBACKS,
   buildAdminAlertLimitEditScreen,
@@ -28,9 +32,44 @@ import {
 import { escapeHtml } from "../ui/messageFormatter";
 
 const ALERT_LIMIT_KEY = "max_daily_alerts";
+const TELEGRAM_MAX_LEN = 3800;
 
 function formatLimitLabel(val: number): string {
   return val === 0 ? "Unlimited" : `${val}/day`;
+}
+
+function parseUserIds(raw: string): { ids: number[]; invalid: string[] } {
+  const ids: number[] = [];
+  const invalid: string[] = [];
+  const seen = new Set<number>();
+
+  if (!raw.trim()) return { ids, invalid };
+
+  for (const token of raw.split(/[,\s]+/).filter(Boolean)) {
+    if (!/^\d+$/.test(token)) {
+      invalid.push(token);
+      continue;
+    }
+    const id = Number(token);
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      invalid.push(token);
+      continue;
+    }
+    if (!seen.has(id)) {
+      seen.add(id);
+      ids.push(id);
+    }
+  }
+  return { ids, invalid };
+}
+
+function formatTtl(seconds: number): string {
+  if (seconds <= 0) return "missing/expired";
+  const hours = Math.floor(seconds / 3600);
+  const mins = Math.floor((seconds % 3600) / 60);
+  if (hours > 0) return `valid (${hours}h ${mins}m left)`;
+  if (mins > 0) return `valid (${mins}m left)`;
+  return `valid (${seconds}s left)`;
 }
 
 export class AdminHandler {
@@ -41,9 +80,124 @@ export class AdminHandler {
     private pool: Pool,
     private opsChatId?: string,
     private adminUserId?: string,
+    private redis?: Redis,
+    private queues?: Map<string, Queue>,
   ) {
     this.userRepo = new UserRepository(pool);
     this.alertDispatch = new AlertDispatchService(pool);
+  }
+
+  /** /renew_tokens [id1,id2,...] — Check broker token status & enqueue token-renewal jobs */
+  async handleRenewTokens(ctx: UserContext): Promise<void> {
+    if (!this.isAuthorized(ctx)) {
+      await ctx.reply("❌ This command is admin-only. Send it from the Ops Group.");
+      return;
+    }
+
+    const tokenQueue = this.queues?.get(QUEUE_NAMES.TOKEN_RENEWAL);
+    if (!tokenQueue || !this.redis) {
+      await ctx.reply("❌ Token renewal queue or Redis is unavailable.");
+      return;
+    }
+
+    const rawText = (ctx.message as any)?.text ?? "";
+    const argText = rawText.replace(/^\/\S+(@\S+)?/, "").trim();
+    const { ids, invalid } = parseUserIds(argText);
+
+    let targets: UserRow[] = [];
+    const missingIds: number[] = [];
+
+    if (!argText) {
+      // Strictly match the 08:00 IST cron eligibility (status = 'ACTIVE' AND trading_enabled = TRUE)
+      targets = await this.userRepo.getActiveUsers();
+    } else {
+      for (const id of ids) {
+        const user = await this.userRepo.findById(id);
+        if (!user) missingIds.push(id);
+        else targets.push(user);
+      }
+    }
+
+    const lines: string[] = [];
+    const traceId = `admin-token-renew-${Date.now()}`;
+    const dateKey = todayKey();
+    const ts = Date.now();
+    let queued = 0;
+    let skipped = 0;
+
+    for (const user of targets) {
+      const label = escapeHtml(this.formatUserLabel(user));
+      const ttl = await this.redis.ttl(`token:${user.id}`);
+      const statusText = ttl > 0 ? `Token ${formatTtl(ttl)}` : "Token missing/expired";
+
+      if (user.mode === "ALERTS_ONLY") {
+        skipped++;
+        lines.push(`⏭ <b>#${user.id}</b> ${label} — Skipped (Alerts Only mode)`);
+        continue;
+      }
+
+      if (!user.dhan_credentials_enc) {
+        skipped++;
+        lines.push(
+          `⏭ <b>#${user.id}</b> ${label} — ${statusText} · Skipped (no saved credentials)`,
+        );
+        continue;
+      }
+
+      const jobId = makeJobId(["token-renew", user.id, dateKey, "admin", ts]);
+      await tokenQueue.add(
+        "admin-renew",
+        {
+          userId: user.id,
+          action: "GENERATE_TOTP",
+          traceId,
+          enqueuedAt: new Date().toISOString(),
+        } as TokenRenewalJob,
+        { jobId },
+      );
+      queued++;
+      const icon = ttl > 0 ? "✅" : "⚠️";
+      lines.push(
+        `${icon} <b>#${user.id}</b> ${label} — ${statusText}\n` +
+          `   Job: <code>${escapeHtml(jobId)}</code>`,
+      );
+    }
+
+    for (const id of missingIds) {
+      lines.push(`❌ <b>#${id}</b> — User not found`);
+    }
+    if (invalid.length > 0) {
+      lines.push(`❌ Invalid ID(s): <code>${escapeHtml(invalid.join(", "))}</code>`);
+    }
+
+    const parts: string[] = [`${queued} queued`];
+    if (skipped > 0) parts.push(`${skipped} skipped`);
+    if (missingIds.length > 0) parts.push(`${missingIds.length} not found`);
+    if (invalid.length > 0) parts.push(`${invalid.length} invalid`);
+
+    const header = `<b>Token Renewal</b> (${parts.join(" · ")})`;
+    if (lines.length === 0) {
+      await ctx.reply(`${header}\n\n<i>No eligible active users found.</i>`, {
+        parse_mode: "HTML",
+      });
+      return;
+    }
+
+    await this.replyChunked(ctx, header, lines);
+  }
+
+  private async replyChunked(ctx: UserContext, header: string, lines: string[]): Promise<void> {
+    let chunk = `${header}\n`;
+    for (const line of lines) {
+      const next = `${chunk}\n${line}`;
+      if (next.length > TELEGRAM_MAX_LEN) {
+        await ctx.reply(chunk, { parse_mode: "HTML" });
+        chunk = `${header} (cont.)\n\n${line}`;
+      } else {
+        chunk = next;
+      }
+    }
+    await ctx.reply(chunk, { parse_mode: "HTML" });
   }
 
   /** /alert_limit — View or update daily alert limits */

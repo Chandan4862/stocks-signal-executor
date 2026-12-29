@@ -75,6 +75,8 @@ async function main() {
     store.pool,
     config.telegram.opsChatId,
     config.telegram.adminUserId,
+    redis,
+    queues,
   );
 
   // Wire handlers into TelegramService

@@ -248,4 +248,105 @@ describe("Alerts-Only menus, formatters, and admin controls", () => {
     expect(callbacks).toContain(CALLBACKS.ONB_MODE_ALERTS);
     expect(callbacks).toContain(CALLBACKS.ONB_MODE_EXECUTION);
   });
+
+  it("handles /renew_tokens with access control, getActiveUsers default, and comma-separated IDs", async () => {
+    const users = [
+      {
+        id: 1,
+        telegram_chat_id: "101",
+        telegram_username: "alice",
+        display_name: "Alice",
+        status: "ACTIVE",
+        mode: "EXECUTION",
+        trading_enabled: true,
+        dhan_credentials_enc: Buffer.from("enc1"),
+      },
+      {
+        id: 2,
+        telegram_chat_id: "102",
+        telegram_username: "bob",
+        display_name: "Bob",
+        status: "ACTIVE",
+        mode: "EXECUTION",
+        trading_enabled: true,
+        dhan_credentials_enc: null,
+      },
+      {
+        id: 5,
+        telegram_chat_id: "105",
+        telegram_username: "charlie",
+        display_name: "Charlie",
+        status: "ACTIVE",
+        mode: "ALERTS_ONLY",
+        trading_enabled: false,
+        dhan_credentials_enc: null,
+      },
+    ];
+    const pool = {
+      query: vi.fn(async (sql: string, params: any[] = []) => {
+        if (sql.includes("trading_enabled = TRUE")) {
+          return { rows: users.filter((u) => u.status === "ACTIVE" && u.trading_enabled) };
+        }
+        if (sql.includes("SELECT * FROM users WHERE id = $1")) {
+          return { rows: users.filter((u) => u.id === Number(params[0])) };
+        }
+        return { rows: [], rowCount: 0 };
+      }),
+    } as any;
+
+    const redis = {
+      ttl: vi.fn(async (key: string) => (key === "token:1" ? 14 * 3600 + 12 * 60 : -2)),
+    } as any;
+    const tokenQueue = { add: vi.fn(async () => ({})) };
+    const queues = new Map<string, any>([["token-renewal", tokenQueue]]);
+
+    const admin = new AdminHandler(pool, "-100999", "999", redis, queues);
+
+    // 1. Unauthorized chat rejected
+    const badCtx = createCtx({
+      chat: { id: 123 },
+      from: { id: 999 },
+      message: { text: "/renew_tokens" },
+    });
+    await admin.handleRenewTokens(badCtx);
+    expect(badCtx.reply.mock.calls[0][0]).toContain("admin-only");
+    expect(tokenQueue.add).not.toHaveBeenCalled();
+
+    // 2. No IDs -> uses getActiveUsers() (1 queued, 2 skipped due to missing creds)
+    const allCtx = createCtx({
+      chat: { id: -100999 },
+      from: { id: 999 },
+      message: { text: "/renew_tokens" },
+    });
+    await admin.handleRenewTokens(allCtx);
+    expect(tokenQueue.add).toHaveBeenCalledTimes(1);
+    expect(tokenQueue.add.mock.calls[0][1]).toMatchObject({
+      userId: 1,
+      action: "GENERATE_TOTP",
+    });
+    const allReply = allCtx.reply.mock.calls[0][0];
+    expect(allReply).toContain("1 queued");
+    expect(allReply).toContain("1 skipped");
+    expect(allReply).toContain("Token valid (14h 12m left)");
+    expect(allReply).toContain("token-renew-1-");
+    expect(allReply).toContain("no saved credentials");
+
+    // 3. Comma-separated IDs with missing & invalid entries
+    tokenQueue.add.mockClear();
+    const someCtx = createCtx({
+      chat: { id: -100999 },
+      from: { id: 999 },
+      message: { text: "/renew_tokens 1, 5, 99, abc, 1" },
+    });
+    await admin.handleRenewTokens(someCtx);
+    expect(tokenQueue.add).toHaveBeenCalledTimes(1);
+    const someReply = someCtx.reply.mock.calls[0][0];
+    expect(someReply).toContain("1 queued");
+    expect(someReply).toContain("1 skipped");
+    expect(someReply).toContain("1 not found");
+    expect(someReply).toContain("1 invalid");
+    expect(someReply).toContain("Alerts Only mode");
+    expect(someReply).toContain("User not found");
+    expect(someReply).toContain("abc");
+  });
 });

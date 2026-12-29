@@ -93,8 +93,6 @@ export class TelegramService {
             { command: "enable", description: "Enable auto-trading" },
             { command: "disable", description: "Pause auto-trading" },
             { command: "config", description: "View or update settings" },
-            { command: "renew_token", description: "Generate a fresh broker token" },
-            { command: "ip_status", description: "Check IP whitelist status" },
           ])
           .catch((err) => this.logWarn("setMyCommands", "Failed to register bot menu", err));
         (this.bot.launch({ dropPendingUpdates: true }),
@@ -242,6 +240,9 @@ export class TelegramService {
     if (admin) {
       this.bot.command("alert_limit", (ctx) =>
         admin.handleAlertLimit(ctx as unknown as UserContext),
+      );
+      this.bot.command("renew_tokens", (ctx) =>
+        admin.handleRenewTokens(ctx as unknown as UserContext),
       );
     }
 

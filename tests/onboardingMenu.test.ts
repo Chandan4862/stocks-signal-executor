@@ -64,18 +64,22 @@ describe("onboarding menus & handler", () => {
     expect(labels).toContain("✖ Cancel");
   });
 
-  it("shows IP Status for Dhan and IP Guide for Groww on main menu", () => {
+  it("hides IP Status and IP Guide from the main menu while showing trading toggles", () => {
     const dhanLabels = buildMainMenu({ broker: "dhan", trading_enabled: false })
       .replyMarkup.inline_keyboard.flat()
       .map((b: any) => b.text);
-    expect(dhanLabels).toContain("📡 IP Status");
+    expect(dhanLabels).not.toContain("📡 IP Status");
+    expect(dhanLabels).not.toContain("ℹ️ IP Guide");
     expect(dhanLabels).toContain("▶ Enable Trading");
+    expect(dhanLabels).toContain("🔄 Actions");
 
     const growwLabels = buildMainMenu({ broker: "groww", trading_enabled: true })
       .replyMarkup.inline_keyboard.flat()
       .map((b: any) => b.text);
-    expect(growwLabels).toContain("ℹ️ IP Guide");
+    expect(growwLabels).not.toContain("📡 IP Status");
+    expect(growwLabels).not.toContain("ℹ️ IP Guide");
     expect(growwLabels).toContain("⏸ Pause Trading");
+    expect(growwLabels).toContain("🔄 Actions");
   });
 
   it("shows a coming-soon toast when Kite button is tapped", async () => {
@@ -595,9 +599,11 @@ describe("onboarding menus & handler", () => {
       tokenHoursLeft: 6,
       autoRenew: true,
     });
-    expect(details.replyMarkup.inline_keyboard.flat().map((b: any) => b.callback_data)).toContain(
-      CALLBACKS.BROKER_TO_ALERTS_PROMPT,
-    );
+    const detailCallbacks = details.replyMarkup.inline_keyboard
+      .flat()
+      .map((b: any) => b.callback_data);
+    expect(detailCallbacks).toContain(CALLBACKS.BROKER_TO_ALERTS_PROMPT);
+    expect(detailCallbacks).not.toContain(CALLBACKS.BROKER_RENEW_TOKEN);
 
     const vault = new CredentialVault(MASTER_KEY);
     const redis = createFakeRedis();

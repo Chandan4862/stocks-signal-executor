@@ -27,7 +27,7 @@ const PUBLIC_COMMANDS = ["/start", "/register"];
 const PUBLIC_CALLBACK_PREFIXES = ["onb:", "menu:"];
 
 /** Commands allowed in the Ops Group */
-const OPS_COMMANDS = ["/ip_whitelist_all", "/alert_limit"];
+const OPS_COMMANDS = ["/ip_whitelist_all", "/alert_limit", "/renew_tokens"];
 
 export interface UserResolverOptions {
   loggerChatId: string;
