@@ -20,7 +20,7 @@ import { UserRepository } from "../../modules/user/userRepository";
 import type { IpSyncJob } from "../../queues/jobs";
 import { makeJobId, todayKey } from "../../queues/jobs";
 import { QUEUE_NAMES } from "../../queues/queueRegistry";
-import { CALLBACKS, buildBackToMenuMarkup } from "../ui/menus";
+import { CALLBACKS, buildBackToMenuMarkup, buildUpgradeToExecutionMarkup } from "../ui/menus";
 import { escapeHtml, formatBrokerName, friendlyErrorMessage } from "../ui/messageFormatter";
 
 export class IpHandler {
@@ -36,6 +36,16 @@ export class IpHandler {
   async handleIpStatus(ctx: UserContext, edit = false): Promise<void> {
     const user = ctx.state.user;
     if (!user) return;
+
+    if (user.mode === "ALERTS_ONLY") {
+      await this.render(
+        ctx,
+        `ℹ️ <b>IP Whitelist</b>\n\nNo broker is connected in Alerts Only mode — IP whitelisting isn't needed.`,
+        buildUpgradeToExecutionMarkup(),
+        edit,
+      );
+      return;
+    }
 
     if (String(user.broker || "dhan") !== "dhan") {
       await this.handleIpGuide(ctx, edit);
@@ -118,6 +128,16 @@ export class IpHandler {
   async handleIpSync(ctx: UserContext, fromCallback = false): Promise<void> {
     const user = ctx.state.user;
     if (!user) return;
+
+    if (user.mode === "ALERTS_ONLY") {
+      await this.render(
+        ctx,
+        `ℹ️ <b>IP Whitelist</b>\n\nNo broker is connected in Alerts Only mode — IP whitelisting isn't needed.`,
+        buildUpgradeToExecutionMarkup(),
+        fromCallback,
+      );
+      return;
+    }
 
     if (String(user.broker || "dhan") !== "dhan") {
       await this.handleIpGuide(ctx, fromCallback);

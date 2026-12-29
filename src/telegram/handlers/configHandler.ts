@@ -19,6 +19,7 @@ import {
   buildConfigMenu,
   buildConfigResetAllConfirmScreen,
   buildGetStartedMarkup,
+  buildUpgradeToExecutionMarkup,
   type RenderedScreen,
 } from "../ui/menus";
 import { escapeHtml } from "../ui/messageFormatter";
@@ -67,6 +68,18 @@ export class ConfigHandler {
       await ctx.reply("Finish broker setup first to customize your settings.", {
         reply_markup: buildGetStartedMarkup(),
       });
+      return;
+    }
+
+    if (user.mode === "ALERTS_ONLY") {
+      await ctx.reply(
+        `ℹ️ Capital and trade limits apply to <b>Trade Execution</b> mode.\n` +
+          `Use /instruments to pick your alert instruments, or upgrade anytime.`,
+        {
+          parse_mode: "HTML",
+          reply_markup: buildUpgradeToExecutionMarkup(),
+        },
+      );
       return;
     }
 
@@ -157,6 +170,18 @@ export class ConfigHandler {
         text: "Finish broker setup first to customize your settings.",
         parseMode: "HTML",
         replyMarkup: buildGetStartedMarkup(),
+      });
+      return;
+    }
+
+    if (user.mode === "ALERTS_ONLY") {
+      await this.safeAnswer(ctx);
+      await this.editOrSend(ctx, {
+        text:
+          `ℹ️ Capital and trade limits apply to <b>Trade Execution</b> mode.\n` +
+          `Use /instruments to pick your alert instruments, or upgrade anytime.`,
+        parseMode: "HTML",
+        replyMarkup: buildUpgradeToExecutionMarkup(),
       });
       return;
     }

@@ -11,8 +11,7 @@
 import type { Context, MiddlewareFn } from "telegraf";
 import type { UserRepository, UserRow } from "../../modules/user/userRepository";
 import { logInfo, runWithLogContext } from "../../services/logger";
-import { buildGetStartedMarkup } from "../ui/menus";
-import { escapeHtml } from "../ui/messageFormatter";
+import { buildWelcomeMenu } from "../ui/menus";
 
 /** Extend Telegraf context with user state */
 export interface UserContext extends Context {
@@ -28,7 +27,7 @@ const PUBLIC_COMMANDS = ["/start", "/register"];
 const PUBLIC_CALLBACK_PREFIXES = ["onb:", "menu:"];
 
 /** Commands allowed in the Ops Group */
-const OPS_COMMANDS = ["/ip_whitelist_all"];
+const OPS_COMMANDS = ["/ip_whitelist_all", "/alert_limit"];
 
 export interface UserResolverOptions {
   loggerChatId: string;
@@ -89,7 +88,7 @@ export class UserResolverMiddleware {
 
         if (!user && !isPublicCommand && !isPublicCallback) {
           const fullName = [ctx.from?.first_name, ctx.from?.last_name].filter(Boolean).join(" ");
-          const greetingName = ctx.from?.first_name || ctx.from?.username || "";
+          const greetingName = ctx.from?.first_name || ctx.from?.username || undefined;
           logInfo("UNREGISTERED_USER_ACCESS", {
             chatId,
             fromId: fromId || undefined,
@@ -98,12 +97,10 @@ export class UserResolverMiddleware {
             command: command || undefined,
             callbackData: callbackData || undefined,
           });
-          const greeting = greetingName
-            ? `👋 <b>Welcome, ${escapeHtml(greetingName)}!</b>`
-            : "👋 <b>Welcome!</b>";
-          await ctx.reply(`${greeting}\n\nYou're not set up yet. Tap below to get started.`, {
-            parse_mode: "HTML",
-            reply_markup: buildGetStartedMarkup(),
+          const welcome = buildWelcomeMenu({ greetingName });
+          await ctx.reply(welcome.text, {
+            parse_mode: welcome.parseMode,
+            reply_markup: welcome.replyMarkup,
           });
           return;
         }

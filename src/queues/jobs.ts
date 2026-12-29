@@ -36,12 +36,21 @@ export interface ReconciliationJob extends BaseJob {
   closedSignals?: ClosedTrade[];
 }
 
+/** Metadata attached to signal alert notifications for atomic dedupe & daily cap enforcement */
+export interface AlertMeta {
+  recoId: number;
+  deliveryDate: string; // IST YYYY-MM-DD
+  instrumentType?: string;
+  symbol?: string;
+}
+
 /** Notification: one Telegram message per job */
 export interface NotificationJob extends BaseJob {
   chatId?: string; // explicit override (optional)
   text: string;
   parseMode?: "MarkdownV2" | "HTML";
   channel: "logger" | "ops" | "user";
+  alertMeta?: AlertMeta;
 }
 
 /** Token renewal: one job per user */

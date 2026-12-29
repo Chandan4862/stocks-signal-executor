@@ -9,7 +9,13 @@
 
 import { Markup } from "telegraf";
 import { BrokerRegistry } from "../../modules/broker/brokerRegistry";
-import { escapeHtml, formatBrokerName, formatInr, maskAccountId } from "./messageFormatter";
+import {
+  escapeHtml,
+  formatBrokerName,
+  formatInr,
+  formatInstrumentLabel,
+  maskAccountId,
+} from "./messageFormatter";
 import type { UserConfigKey } from "../../services/configService";
 
 export const CALLBACKS = {
@@ -17,6 +23,8 @@ export const CALLBACKS = {
   HOW_IT_WORKS: "menu:help",
 
   ONB_START: "onb:start",
+  ONB_MODE_EXECUTION: "onb:mode:execution",
+  ONB_MODE_ALERTS: "onb:mode:alerts",
   ONB_PICK_BROKER: "onb:pick_broker",
   ONB_BROKER_PREFIX: "onb:broker:",
   ONB_BROKER_DHAN: "onb:broker:dhan",
@@ -37,6 +45,8 @@ export const CALLBACKS = {
   BROKER_RECONNECT: "brk:reconnect",
   BROKER_SWITCH_PROMPT: "brk:switch_prompt",
   BROKER_SWITCH_CONFIRM: "brk:switch_confirm",
+  BROKER_TO_ALERTS_PROMPT: "brk:to_alerts_prompt",
+  BROKER_TO_ALERTS_CONFIRM: "brk:to_alerts_confirm",
 
   TRADE_ENABLE: "trd:enable",
   TRADE_DISABLE: "trd:disable",
@@ -58,6 +68,21 @@ export const CALLBACKS = {
   IP_STATUS: "ip:status",
   IP_SYNC: "ip:sync",
   IP_GUIDE: "ip:guide",
+
+  ALERTS_ENABLE: "alr:enable",
+  ALERTS_DISABLE: "alr:disable",
+
+  INST_MENU: "inst:menu",
+  INST_TOGGLE_PREFIX: "inst:toggle:",
+  INST_ALL: "inst:all",
+  INST_NONE: "inst:none",
+  INST_DONE: "inst:done",
+
+  ADMIN_ALERT_LIMIT_VIEW: "adm:al:view",
+  ADMIN_ALERT_LIMIT_DEFAULT: "adm:al:default",
+  ADMIN_ALERT_LIMIT_USER_PREFIX: "adm:al:u:",
+  ADMIN_ALERT_LIMIT_SET_PREFIX: "adm:al:s:",
+  ADMIN_ALERT_LIMIT_RESET_PREFIX: "adm:al:r:",
 } as const;
 
 export interface RenderedScreen {
@@ -78,25 +103,49 @@ function screen(text: string, rows: ReturnType<typeof Markup.button.callback>[][
 /*  Welcome / Main Menu                                                */
 /* ------------------------------------------------------------------ */
 
-export function buildWelcomeMenu(): RenderedScreen {
+export function buildWelcomeMenu(params?: { greetingName?: string }): RenderedScreen {
+  const heading = params?.greetingName
+    ? `👋 <b>Welcome, ${escapeHtml(params.greetingName)}!</b>`
+    : `👋 <b>Welcome to Stocks Signal Bot</b>`;
+
   return screen(
-    `<b>Auto-Trading Bot</b> (Setup required)\n\n` +
-      `Connect your broker to start automated trading on NSE.`,
+    `${heading}\n` +
+      `<i>Powered by <b>Moneycontrol Pro (MC Pro)</b> certified analysts</i>\n\n` +
+      `<b>How would you like to get started?</b>\n\n` +
+      `🔔 <b>Alerts Only</b> · <i>Instant setup</i>\n` +
+      `• Pick your instruments (Cash, Options &amp; more)\n` +
+      `• Receive curated signals right here on Telegram\n` +
+      `• No broker credentials required · Upgrade anytime\n\n` +
+      `🤖 <b>Trade Execution</b> · <i>~2 min setup</i>\n` +
+      `• Connect Dhan or Groww securely (auto-deleted &amp; encrypted)\n` +
+      `• Automated NSE order placement &amp; exit tracking\n` +
+      `• Includes risk caps &amp; IP sync controls\n\n` +
+      `👇 <i>Tap a mode below to continue:</i>`,
     [
-      [Markup.button.callback("🔗 Setup Broker", CALLBACKS.ONB_PICK_BROKER)],
-      [Markup.button.callback("❓ How It Works", CALLBACKS.HOW_IT_WORKS)],
+      [Markup.button.callback("🔔 Start with Alerts Only", CALLBACKS.ONB_MODE_ALERTS)],
+      [Markup.button.callback("🤖 Setup Trade Execution", CALLBACKS.ONB_MODE_EXECUTION)],
+      [Markup.button.callback("❓ Compare Modes / How It Works", CALLBACKS.HOW_IT_WORKS)],
     ],
   );
 }
 
 export function buildHowItWorksScreen(): RenderedScreen {
   return screen(
-    `<b>How It Works</b> (3 quick steps)\n\n` +
+    `<b>How It Works</b>\n\n` +
+      `All signals come from <b>Moneycontrol Pro (MC Pro)</b> certified analysts.\n\n` +
+      `<b>Alerts Only</b> (instant setup):\n` +
+      `1. Pick the instruments you want alerts for.\n` +
+      `2. Receive unique MC Pro trade signals here on Telegram.\n` +
+      `3. Upgrade to Trade Execution anytime without losing preferences.\n\n` +
+      `<b>Trade Execution</b> (3 quick steps):\n` +
       `1. Pick your broker (Dhan or Groww).\n` +
       `2. Enter your API/TOTP details — messages are deleted right away and encrypted.\n` +
       `3. We verify your connection before enabling auto-trading.`,
     [
-      [Markup.button.callback("🔗 Setup Broker", CALLBACKS.ONB_PICK_BROKER)],
+      [
+        Markup.button.callback("🤖 Trade Execution", CALLBACKS.ONB_MODE_EXECUTION),
+        Markup.button.callback("🔔 Alerts Only", CALLBACKS.ONB_MODE_ALERTS),
+      ],
       [Markup.button.callback("← Back", CALLBACKS.MAIN_MENU)],
     ],
   );
@@ -104,8 +153,30 @@ export function buildHowItWorksScreen(): RenderedScreen {
 
 export function buildMainMenu(user: {
   broker?: string | null;
+  mode?: "EXECUTION" | "ALERTS_ONLY" | null;
   trading_enabled: boolean;
+  alerts_enabled?: boolean;
 }): RenderedScreen {
+  if (user.mode === "ALERTS_ONLY") {
+    const alertsOn = Boolean(user.alerts_enabled);
+    const stateLabel = alertsOn ? "🟢 Alerts Active" : "🔴 Alerts Paused";
+    const toggleBtn = alertsOn
+      ? Markup.button.callback("⏸ Pause Alerts", CALLBACKS.ALERTS_DISABLE)
+      : Markup.button.callback("▶ Enable Alerts", CALLBACKS.ALERTS_ENABLE);
+
+    return screen(
+      `<b>Trade Alerts Bot</b> (Alerts Only • ${stateLabel})\n\n` +
+        `Receive trade recommendations directly on Telegram — no broker connected.`,
+      [
+        [toggleBtn, Markup.button.callback("📊 Status", CALLBACKS.TRADE_STATUS)],
+        [
+          Markup.button.callback("🎯 Instruments", CALLBACKS.INST_MENU),
+          Markup.button.callback("🔗 Upgrade to Execution", CALLBACKS.ONB_PICK_BROKER),
+        ],
+      ],
+    );
+  }
+
   const brokerName = escapeHtml(formatBrokerName(user.broker || "dhan"));
   const stateLabel = user.trading_enabled ? "🟢 Active" : "🔴 Paused";
   const toggleBtn = user.trading_enabled
@@ -133,7 +204,10 @@ export function buildMainMenu(user: {
 /*  Onboarding Wizard Screens                                          */
 /* ------------------------------------------------------------------ */
 
-export function buildBrokerPickerMenu(options?: { canGoBack?: boolean }): RenderedScreen {
+export function buildBrokerPickerMenu(options?: {
+  canGoBack?: boolean;
+  backLabel?: string;
+}): RenderedScreen {
   const registered = BrokerRegistry.registeredBrokers();
   const brokerButtons = registered.map((code) => {
     if (code === "dhan") return Markup.button.callback("⚡ Dhan", CALLBACKS.ONB_BROKER_DHAN);
@@ -152,7 +226,7 @@ export function buildBrokerPickerMenu(options?: { canGoBack?: boolean }): Render
 
   if (options?.canGoBack) {
     rows.push([
-      Markup.button.callback("← Back", CALLBACKS.MAIN_MENU),
+      Markup.button.callback(options.backLabel ?? "← Back", CALLBACKS.MAIN_MENU),
       Markup.button.callback("✖ Cancel", CALLBACKS.ONB_CANCEL),
     ]);
   } else {
@@ -354,6 +428,7 @@ export function buildBrokerDetailsScreen(params: {
         Markup.button.callback("🔑 Update Creds", CALLBACKS.BROKER_RECONNECT),
         Markup.button.callback("🔁 Switch Broker", CALLBACKS.BROKER_SWITCH_PROMPT),
       ],
+      [Markup.button.callback("🔔 Switch to Alerts Only", CALLBACKS.BROKER_TO_ALERTS_PROMPT)],
       [Markup.button.callback("← Back to Menu", CALLBACKS.MAIN_MENU)],
     ],
   );
@@ -388,6 +463,44 @@ export function buildSwitchConfirmScreen(currentBroker: string): RenderedScreen 
     [
       [
         Markup.button.callback("✅ Yes, Switch", CALLBACKS.BROKER_SWITCH_CONFIRM),
+        Markup.button.callback("← Cancel", CALLBACKS.BROKER_INFO),
+      ],
+    ],
+  );
+}
+
+export function buildSwitchToAlertsBlockedScreen(params: {
+  tradingEnabled: boolean;
+  activeTrades: number;
+}): RenderedScreen {
+  const reasons: string[] = [];
+  if (params.tradingEnabled) reasons.push("pause auto-trading");
+  if (params.activeTrades > 0) reasons.push(`close your ${params.activeTrades} open trade(s)`);
+  const action = reasons.join(" and ");
+
+  const row: ReturnType<typeof Markup.button.callback>[] = [];
+  if (params.tradingEnabled) {
+    row.push(Markup.button.callback("⏸ Pause Trading", CALLBACKS.TRADE_DISABLE));
+  }
+  row.push(Markup.button.callback("← Back", CALLBACKS.BROKER_INFO));
+
+  return screen(
+    `<b>Can't Switch to Alerts Only</b> (Action needed)\n\n` +
+      `Please ${action} before switching to Alerts Only so no open positions go unmonitored.`,
+    [row],
+  );
+}
+
+export function buildSwitchToAlertsConfirmScreen(currentBroker: string): RenderedScreen {
+  const brokerName = escapeHtml(formatBrokerName(currentBroker));
+  return screen(
+    `<b>Switch to Alerts Only</b>\n\n` +
+      `• Auto-trading will stop and you'll receive <b>MC Pro</b> alerts here instead.\n` +
+      `• Your encrypted ${brokerName} credentials stay saved so you can switch back anytime (your live session token will be cleared).\n` +
+      `• Your instrument preferences and alert history are preserved.`,
+    [
+      [
+        Markup.button.callback("✅ Yes, Switch to Alerts", CALLBACKS.BROKER_TO_ALERTS_CONFIRM),
         Markup.button.callback("← Cancel", CALLBACKS.BROKER_INFO),
       ],
     ],
@@ -573,4 +686,178 @@ export function buildBackToMenuMarkup() {
 export function buildGetStartedMarkup() {
   return Markup.inlineKeyboard([[Markup.button.callback("🚀 Get Started", CALLBACKS.ONB_START)]])
     .reply_markup;
+}
+
+export function buildUpgradeToExecutionMarkup() {
+  return Markup.inlineKeyboard([
+    [Markup.button.callback("🔗 Upgrade to Execution", CALLBACKS.ONB_PICK_BROKER)],
+    [Markup.button.callback("← Back to Menu", CALLBACKS.MAIN_MENU)],
+  ]).reply_markup;
+}
+
+/* ------------------------------------------------------------------ */
+/*  Instrument Preference Picker                                       */
+/* ------------------------------------------------------------------ */
+
+export function buildInstrumentPickerMenu(params: {
+  types: string[];
+  enabledSet: Set<string>;
+  isOnboarding?: boolean;
+  notice?: string;
+}): RenderedScreen {
+  const count = params.types.filter((t) => params.enabledSet.has(t)).length;
+  const summary = count === 0 ? "None selected" : `${count} of ${params.types.length} selected`;
+
+  const buttons = params.types.map((type) => {
+    const isOn = params.enabledSet.has(type);
+    const label = `${isOn ? "✅" : "⬜"} ${formatInstrumentLabel(type)}`;
+    return Markup.button.callback(label, `${CALLBACKS.INST_TOGGLE_PREFIX}${type}`);
+  });
+
+  const rows: ReturnType<typeof Markup.button.callback>[][] = [];
+  for (let i = 0; i < buttons.length; i += 2) {
+    rows.push(buttons.slice(i, i + 2));
+  }
+
+  rows.push([
+    Markup.button.callback("☑️ Select All", CALLBACKS.INST_ALL),
+    Markup.button.callback("🚫 Clear All", CALLBACKS.INST_NONE),
+  ]);
+
+  if (params.isOnboarding) {
+    rows.push([Markup.button.callback("✅ Done", CALLBACKS.INST_DONE)]);
+  } else {
+    rows.push([Markup.button.callback("← Back to Menu", CALLBACKS.MAIN_MENU)]);
+  }
+
+  const noticeBlock = params.notice ? `${params.notice}\n\n` : "";
+  const intro = params.isOnboarding
+    ? `You're set up for <b>Alerts Only</b>! Pick which <b>MC Pro</b> instruments you want alerts for below.`
+    : `Tap an instrument below to toggle trade alerts on or off.`;
+
+  return screen(`${noticeBlock}<b>Alert Instruments</b> (${summary})\n\n${intro}`, rows);
+}
+
+/* ------------------------------------------------------------------ */
+/*  Admin Alert Limit Menus (Ops Group)                                */
+/* ------------------------------------------------------------------ */
+
+export interface AdminAlertLimitUserItem {
+  id: number;
+  label: string;
+  mode: string;
+  alertsEnabled: boolean;
+  usedToday: number;
+  effectiveLimit: number;
+  isOverride: boolean;
+}
+
+function formatAlertLimit(limit: number): string {
+  return limit === 0 ? "Unlimited" : String(limit);
+}
+
+export function buildAdminAlertLimitsMenu(params: {
+  defaultLimit: number;
+  users: AdminAlertLimitUserItem[];
+  notice?: string;
+}): RenderedScreen {
+  const noticeBlock = params.notice ? `${params.notice}\n\n` : "";
+  const lines = [
+    `${noticeBlock}<b>Alert Limits</b> (Global default: ${formatAlertLimit(params.defaultLimit)}/day)`,
+    ``,
+  ];
+
+  const rows: ReturnType<typeof Markup.button.callback>[][] = [
+    [
+      Markup.button.callback(
+        `🌐 Edit Default (${formatAlertLimit(params.defaultLimit)})`,
+        CALLBACKS.ADMIN_ALERT_LIMIT_DEFAULT,
+      ),
+    ],
+  ];
+
+  if (params.users.length === 0) {
+    lines.push(`<i>No alerts-only or alert-enabled users yet.</i>`);
+  } else {
+    const shown = params.users.slice(0, 12);
+    for (const u of shown) {
+      const badge = u.isOverride ? "✏️" : "🌐";
+      const statusDot = u.alertsEnabled ? "🟢" : "🔴";
+      lines.push(
+        `${statusDot} <b>#${u.id}</b> ${escapeHtml(u.label)} — ${u.usedToday}/${formatAlertLimit(u.effectiveLimit)} ${badge}`,
+      );
+    }
+    if (params.users.length > shown.length) {
+      lines.push(
+        `<i>…and ${params.users.length - shown.length} more. Use /alert_limit &lt;id&gt; &lt;n&gt;.</i>`,
+      );
+    }
+
+    const userButtons = shown.map((u) =>
+      Markup.button.callback(
+        `#${u.id} (${formatAlertLimit(u.effectiveLimit)})`,
+        `${CALLBACKS.ADMIN_ALERT_LIMIT_USER_PREFIX}${u.id}`,
+      ),
+    );
+    for (let i = 0; i < userButtons.length; i += 2) {
+      rows.push(userButtons.slice(i, i + 2));
+    }
+  }
+
+  lines.push(
+    ``,
+    `<i>Commands:</i>`,
+    `<code>/alert_limit default &lt;n&gt;</code>`,
+    `<code>/alert_limit &lt;id|@user&gt; &lt;n|reset&gt;</code>`,
+  );
+
+  return screen(lines.join("\n"), rows);
+}
+
+export function buildAdminAlertLimitEditScreen(params: {
+  target: "default" | number;
+  targetLabel: string;
+  currentLimit: number;
+  defaultLimit: number;
+  isOverride: boolean;
+}): RenderedScreen {
+  const presets = ["3", "5", "10", "20", "0"];
+  const targetKey = params.target === "default" ? "default" : String(params.target);
+
+  const presetButtons = presets.map((val) =>
+    Markup.button.callback(
+      val === "0" ? "∞ (0)" : val,
+      `${CALLBACKS.ADMIN_ALERT_LIMIT_SET_PREFIX}${targetKey}:${val}`,
+    ),
+  );
+
+  const rows: ReturnType<typeof Markup.button.callback>[][] = [
+    presetButtons.slice(0, 3),
+    presetButtons.slice(3),
+  ];
+
+  if (params.target !== "default" && params.isOverride) {
+    rows.push([
+      Markup.button.callback(
+        `↺ Reset to Default (${formatAlertLimit(params.defaultLimit)})`,
+        `${CALLBACKS.ADMIN_ALERT_LIMIT_RESET_PREFIX}${params.target}`,
+      ),
+    ]);
+  }
+  rows.push([Markup.button.callback("← Back", CALLBACKS.ADMIN_ALERT_LIMIT_VIEW)]);
+
+  const title =
+    params.target === "default"
+      ? `Global Default Alert Limit`
+      : `Alert Limit — ${escapeHtml(params.targetLabel)}`;
+
+  return screen(
+    `<b>${title}</b>\n\n` +
+      `Current: <b>${formatAlertLimit(params.currentLimit)}</b>/day\n` +
+      (params.target !== "default"
+        ? `Global Default: ${formatAlertLimit(params.defaultLimit)}/day\n`
+        : "") +
+      `Tap a preset below (0 = unlimited).`,
+    rows,
+  );
 }

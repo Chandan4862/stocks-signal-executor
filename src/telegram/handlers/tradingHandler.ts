@@ -18,6 +18,9 @@ import { QUEUE_NAMES } from "../../queues/queueRegistry";
 import { TradeSyncService } from "../../services/tradeSyncService";
 import { IpWhitelistService } from "../../services/ipWhitelistService";
 import { AuditLogService } from "../../services/auditLogService";
+import { ConfigService } from "../../services/configService";
+import { InstrumentPreferenceService } from "../../services/instrumentPreferenceService";
+import { AlertDispatchService } from "../../services/alertDispatchService";
 import type { AppConfig } from "../../config/schema";
 import { DateTime } from "luxon";
 import { BrokerRegistry } from "../../modules/broker/brokerRegistry";
@@ -29,11 +32,13 @@ import {
   buildBackToMenuMarkup,
   buildGetStartedMarkup,
   buildQuickActionsMenu,
+  buildUpgradeToExecutionMarkup,
 } from "../ui/menus";
 import {
   escapeHtml,
   formatBrokerName,
   formatInr,
+  formatInstrumentLabel,
   friendlyErrorMessage,
 } from "../ui/messageFormatter";
 
@@ -111,6 +116,11 @@ export class TradingHandler {
         buildGetStartedMarkup(),
         edit,
       );
+      return;
+    }
+
+    if (user.mode === "ALERTS_ONLY") {
+      await this.renderAlertsOnlyNotice(ctx, edit);
       return;
     }
 
@@ -253,10 +263,48 @@ export class TradingHandler {
     );
   }
 
-  /** /status — Check connection and trade counts */
+  /** /status — Check connection and trade counts (or alerts summary for ALERTS_ONLY) */
   async handleStatus(ctx: UserContext, edit = false): Promise<void> {
     const user = ctx.state.user;
     if (!user) return;
+
+    if (user.mode === "ALERTS_ONLY") {
+      const prefService = new InstrumentPreferenceService(this.pool);
+      const alertDispatch = new AlertDispatchService(this.pool);
+      const configSvc = new ConfigService(this.pool);
+      await configSvc.loadForUser(user.id);
+
+      const enabled = Array.from(await prefService.getUserEnabledInstruments(user.id));
+      const instText =
+        enabled.length > 0
+          ? enabled.map((t) => escapeHtml(formatInstrumentLabel(t))).join(", ")
+          : "None selected";
+      const usedToday = await alertDispatch.getDailyUsage(user.id, todayKey());
+      const limit = configSvc.maxDailyAlerts;
+      const limitText = limit === 0 ? "Unlimited" : String(limit);
+
+      const toggleBtn = user.alerts_enabled
+        ? Markup.button.callback("⏸ Pause Alerts", CALLBACKS.ALERTS_DISABLE)
+        : Markup.button.callback("▶ Enable Alerts", CALLBACKS.ALERTS_ENABLE);
+
+      await this.render(
+        ctx,
+        `<b>Account Status</b> (Alerts Only)\n\n` +
+          `Alerts: ${user.alerts_enabled ? "🟢 Active" : "🔴 Paused"}\n` +
+          `Instruments: ${instText}\n` +
+          `Today's Alerts: ${usedToday} / ${limitText}`,
+        Markup.inlineKeyboard([
+          [toggleBtn, Markup.button.callback("🔄 Refresh", CALLBACKS.TRADE_STATUS)],
+          [
+            Markup.button.callback("🎯 Instruments", CALLBACKS.INST_MENU),
+            Markup.button.callback("🔗 Upgrade", CALLBACKS.ONB_PICK_BROKER),
+          ],
+          [Markup.button.callback("← Back to Menu", CALLBACKS.MAIN_MENU)],
+        ]).reply_markup,
+        edit,
+      );
+      return;
+    }
 
     const token = await this.redis.get(`token:${user.id}`);
     const tokenTTL = token ? await this.redis.ttl(`token:${user.id}`) : 0;
@@ -301,6 +349,10 @@ export class TradingHandler {
   /** /trade — Fetch signals & place orders for THIS user */
   async handleManualTrade(ctx: UserContext, edit = false): Promise<void> {
     const user = ctx.state.user;
+    if (user?.mode === "ALERTS_ONLY") {
+      await this.renderAlertsOnlyNotice(ctx, edit);
+      return;
+    }
     if (!user || !user.trading_enabled) {
       await this.render(
         ctx,
@@ -401,6 +453,10 @@ export class TradingHandler {
   /** /monitor — Check open and pending orders for THIS user */
   async handleManualMonitor(ctx: UserContext, edit = false): Promise<void> {
     const user = ctx.state.user;
+    if (user?.mode === "ALERTS_ONLY") {
+      await this.renderAlertsOnlyNotice(ctx, edit);
+      return;
+    }
     if (!user || !user.trading_enabled) {
       await this.render(
         ctx,
@@ -470,6 +526,10 @@ export class TradingHandler {
   /** /reconcile — Cross-check holdings with open trades for THIS user */
   async handleManualReconcile(ctx: UserContext, edit = false): Promise<void> {
     const user = ctx.state.user;
+    if (user?.mode === "ALERTS_ONLY") {
+      await this.renderAlertsOnlyNotice(ctx, edit);
+      return;
+    }
     if (!user || !user.trading_enabled) {
       await this.render(
         ctx,
@@ -528,6 +588,10 @@ export class TradingHandler {
   /** /closedtrades — Check closed signals & exit matching positions for THIS user */
   async handleManualClosedTrades(ctx: UserContext, edit = false): Promise<void> {
     const user = ctx.state.user;
+    if (user?.mode === "ALERTS_ONLY") {
+      await this.renderAlertsOnlyNotice(ctx, edit);
+      return;
+    }
     if (!user || !user.trading_enabled) {
       await this.render(
         ctx,
@@ -601,6 +665,16 @@ export class TradingHandler {
         edit,
       );
     }
+  }
+
+  private async renderAlertsOnlyNotice(ctx: UserContext, edit: boolean): Promise<void> {
+    await this.render(
+      ctx,
+      `ℹ️ <b>Alerts Only Mode</b>\n\n` +
+        `This feature requires a connected broker. Upgrade to Trade Execution anytime without losing your alert preferences.`,
+      buildUpgradeToExecutionMarkup(),
+      edit,
+    );
   }
 
   private async render(

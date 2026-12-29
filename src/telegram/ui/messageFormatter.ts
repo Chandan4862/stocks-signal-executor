@@ -301,3 +301,75 @@ export function formatIpBlockedAlert(params: { error?: string | null }): string 
     `Open <b>IP Status</b> from /start to check or retry.`
   );
 }
+
+export function formatInstrumentLabel(type: string): string {
+  const norm = String(type ?? "")
+    .trim()
+    .toLowerCase();
+  if (norm === "cash") return "Cash / Equity";
+  if (norm === "options") return "Options";
+  if (norm === "futures") return "Futures";
+  if (!norm) return "Other";
+  return norm
+    .split(/[_\s-]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ");
+}
+
+export function formatTradeAlert(signal: {
+  id: number;
+  reco_id?: number;
+  sc_symbol: string;
+  instrument_type?: string;
+  reco_type?: string;
+  entry_condition?: string;
+  entry_price: number;
+  entry_price_2?: number | null;
+  target_price_1?: number;
+  target_price_2?: number | null;
+  stoploss_price?: number;
+  rationale?: string;
+}): string {
+  const sym = escapeHtml(String(signal.sc_symbol || "UNKNOWN").toUpperCase());
+  const action = String(signal.reco_type || "buy").toUpperCase();
+  const instLabel = escapeHtml(formatInstrumentLabel(signal.instrument_type || "cash"));
+  const recoId =
+    signal.reco_id != null && Number.isFinite(Number(signal.reco_id))
+      ? Number(signal.reco_id)
+      : signal.id;
+
+  const entryStr =
+    signal.entry_condition === "between" && signal.entry_price_2 != null
+      ? `${formatInr(signal.entry_price)} – ${formatInr(signal.entry_price_2)}`
+      : formatInr(signal.entry_price);
+
+  const targets: string[] = [];
+  if (signal.target_price_1 != null && signal.target_price_1 > 0) {
+    targets.push(formatInr(signal.target_price_1));
+  }
+  if (signal.target_price_2 != null && signal.target_price_2 > 0) {
+    targets.push(formatInr(signal.target_price_2));
+  }
+  const targetStr = targets.length > 0 ? targets.join(" / ") : "—";
+  const slStr =
+    signal.stoploss_price != null && signal.stoploss_price > 0
+      ? formatInr(signal.stoploss_price)
+      : "—";
+
+  const lines = [
+    `🔔 <b>Trade Alert: ${action} ${sym}</b> (${instLabel})`,
+    `Entry: ${entryStr}`,
+    `Target: ${targetStr} · Stop-Loss: ${slStr}`,
+  ];
+
+  const cleanRationale = signal.rationale?.replace(/\s+/g, " ").trim() ?? "";
+  if (cleanRationale) {
+    const truncated =
+      cleanRationale.length > 500 ? `${cleanRationale.slice(0, 497)}…` : cleanRationale;
+    lines.push(`Rationale: ${escapeHtml(truncated)}`);
+  }
+
+  lines.push(`<i>Ref: #${recoId}</i>`);
+  return lines.join("\n");
+}

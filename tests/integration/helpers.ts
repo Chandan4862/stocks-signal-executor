@@ -297,6 +297,9 @@ export async function dropTestDb() {
 }
 
 export async function cleanTables(store: StateStore) {
+  await store.pg.query("DELETE FROM user_alert_deliveries");
+  await store.pg.query("DELETE FROM user_instrument_preferences");
+  await store.pg.query("DELETE FROM user_config");
   await store.pg.query("DELETE FROM user_reco_results");
   await store.pg.query("DELETE FROM recos");
   await store.pg.query("DELETE FROM pnl_records");

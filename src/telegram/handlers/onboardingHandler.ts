@@ -11,12 +11,14 @@
 */
 
 import type Redis from "ioredis";
+import type { Pool } from "pg";
 import type { UserContext } from "../middleware/userResolver";
 import type { UserService } from "../../modules/user/userService";
 import type { UserRow } from "../../modules/user/userRepository";
 import type { CredentialVault, BrokerCredentials } from "../../modules/auth/credentialVault";
 import { BrokerRegistry } from "../../modules/broker/brokerRegistry";
 import { generateTotpWithMeta } from "../../modules/auth/totp";
+import { InstrumentPreferenceService } from "../../services/instrumentPreferenceService";
 import { logWarn } from "../../services/logger";
 import { OnboardingSessionStore, type OnboardingSession } from "../onboardingSession";
 import {
@@ -32,9 +34,13 @@ import {
   buildGrowwApiKeyPrompt,
   buildGrowwTotpPrompt,
   buildHowItWorksScreen,
+  buildInstrumentPickerMenu,
   buildMainMenu,
   buildSwitchBlockedScreen,
   buildSwitchConfirmScreen,
+  buildSwitchToAlertsBlockedScreen,
+  buildSwitchToAlertsConfirmScreen,
+  buildUpgradeToExecutionMarkup,
   buildVerifyingScreen,
   buildWelcomeMenu,
   type RenderedScreen,
@@ -64,6 +70,7 @@ export class OnboardingHandler {
     private userService: UserService,
     private vault: CredentialVault,
     private redis?: Redis,
+    private pool?: Pool,
   ) {
     this.sessions = new OnboardingSessionStore(redis, vault);
   }
@@ -83,10 +90,10 @@ export class OnboardingHandler {
       return;
     }
 
-    await this.sendScreen(ctx, buildWelcomeMenu());
+    await this.sendScreen(ctx, buildWelcomeMenu({ greetingName: this.getGreetingName(ctx) }));
   }
 
-  /** /register — Create user account and open broker picker */
+  /** /register — Create user account and show mode selection first */
   async handleRegister(ctx: UserContext): Promise<void> {
     const user = await this.ensureRegistered(ctx);
     if (!user) return;
@@ -96,7 +103,7 @@ export class OnboardingHandler {
       return;
     }
 
-    await this.sendScreen(ctx, buildBrokerPickerMenu({ canGoBack: true }));
+    await this.sendScreen(ctx, buildWelcomeMenu({ greetingName: this.getGreetingName(ctx) }));
   }
 
   /* ------------------------------------------------------------------ */
@@ -113,7 +120,10 @@ export class OnboardingHandler {
       await this.safeAnswer(ctx);
       await this.sessions.clear(chatId);
       const user = ctx.state.user;
-      const screen = user && user.status === "ACTIVE" ? buildMainMenu(user) : buildWelcomeMenu();
+      const screen =
+        user && user.status === "ACTIVE"
+          ? buildMainMenu(user)
+          : buildWelcomeMenu({ greetingName: this.getGreetingName(ctx) });
       await this.editOrSendScreen(ctx, screen);
       return;
     }
@@ -124,8 +134,68 @@ export class OnboardingHandler {
       return;
     }
 
-    // Onboarding start / broker picker
-    if (data === CALLBACKS.ONB_START || data === CALLBACKS.ONB_PICK_BROKER) {
+    // Onboarding mode choice: Trade Execution vs Alerts Only
+    if (data === CALLBACKS.ONB_MODE_EXECUTION) {
+      await this.safeAnswer(ctx);
+      const user = await this.ensureRegistered(ctx);
+      if (!user) return;
+      await this.sessions.clear(chatId);
+      await this.editOrSendScreen(
+        ctx,
+        buildBrokerPickerMenu({ canGoBack: true, backLabel: "← Change Mode" }),
+      );
+      return;
+    }
+
+    if (data === CALLBACKS.ONB_MODE_ALERTS) {
+      await this.safeAnswer(ctx, "Alerts Only enabled!");
+      const user = await this.ensureRegistered(ctx);
+      if (!user) return;
+      await this.sessions.clear(chatId);
+      await this.userService.activateAlertsOnly(user.id);
+      const refreshed = (await this.userService.findById(user.id)) ?? {
+        ...user,
+        mode: "ALERTS_ONLY" as const,
+        alerts_enabled: true,
+        trading_enabled: false,
+        status: "ACTIVE" as const,
+      };
+      ctx.state.user = refreshed;
+
+      if (this.pool) {
+        const prefService = new InstrumentPreferenceService(this.pool);
+        await prefService.seedDefaults(user.id, ["cash"]);
+        const types = await prefService.getAvailableInstrumentTypes();
+        const enabledSet = await prefService.getUserEnabledInstruments(user.id);
+        await this.editOrSendScreen(
+          ctx,
+          buildInstrumentPickerMenu({ types, enabledSet, isOnboarding: true }),
+        );
+        return;
+      }
+
+      await this.editOrSendScreen(ctx, buildMainMenu(refreshed));
+      return;
+    }
+
+    // Onboarding start — always prompt mode selection first
+    if (data === CALLBACKS.ONB_START) {
+      await this.safeAnswer(ctx);
+      await this.sessions.clear(chatId);
+      const user = ctx.state.user;
+      if (user && user.status === "ACTIVE") {
+        await this.editOrSendScreen(ctx, buildMainMenu(user));
+        return;
+      }
+      await this.editOrSendScreen(
+        ctx,
+        buildWelcomeMenu({ greetingName: this.getGreetingName(ctx) }),
+      );
+      return;
+    }
+
+    // Explicit broker picker (used by Upgrade to Execution and Back buttons)
+    if (data === CALLBACKS.ONB_PICK_BROKER) {
       await this.safeAnswer(ctx);
       const user = await this.ensureRegistered(ctx);
       if (!user) return;
@@ -133,7 +203,8 @@ export class OnboardingHandler {
       await this.editOrSendScreen(
         ctx,
         buildBrokerPickerMenu({
-          canGoBack: user.status === "ACTIVE" || data === CALLBACKS.ONB_PICK_BROKER,
+          canGoBack: true,
+          backLabel: user.status === "ACTIVE" ? "← Back" : "← Change Mode",
         }),
       );
       return;
@@ -376,6 +447,88 @@ export class OnboardingHandler {
 
       await this.safeAnswer(ctx, "Credentials cleared.");
       await this.editOrSendScreen(ctx, buildBrokerPickerMenu({ canGoBack: false }));
+      return;
+    }
+
+    if (data === CALLBACKS.BROKER_TO_ALERTS_PROMPT) {
+      await this.safeAnswer(ctx);
+      const user = ctx.state.user;
+      if (!user) return;
+      if (user.mode === "ALERTS_ONLY") {
+        await this.editOrSendScreen(ctx, buildMainMenu(user));
+        return;
+      }
+      const activeTrades = await this.userService.countActiveTrades(user.id);
+      if (user.trading_enabled || activeTrades > 0) {
+        await this.editOrSendScreen(
+          ctx,
+          buildSwitchToAlertsBlockedScreen({
+            tradingEnabled: user.trading_enabled,
+            activeTrades,
+          }),
+        );
+        return;
+      }
+      await this.editOrSendScreen(ctx, buildSwitchToAlertsConfirmScreen(user.broker || "dhan"));
+      return;
+    }
+
+    if (data === CALLBACKS.BROKER_TO_ALERTS_CONFIRM) {
+      const user = ctx.state.user;
+      if (!user) return;
+      if (user.mode === "ALERTS_ONLY") {
+        await this.safeAnswer(ctx);
+        await this.editOrSendScreen(ctx, buildMainMenu(user));
+        return;
+      }
+      const activeTrades = await this.userService.countActiveTrades(user.id);
+      if (user.trading_enabled || activeTrades > 0) {
+        await this.safeAnswer(ctx);
+        await this.editOrSendScreen(
+          ctx,
+          buildSwitchToAlertsBlockedScreen({
+            tradingEnabled: user.trading_enabled,
+            activeTrades,
+          }),
+        );
+        return;
+      }
+
+      await this.userService.activateAlertsOnly(user.id);
+      if (this.redis) await this.redis.del(`token:${user.id}`);
+      await this.sessions.clear(chatId);
+      const updated = (await this.userService.findById(user.id)) ?? {
+        ...user,
+        mode: "ALERTS_ONLY" as const,
+        alerts_enabled: true,
+        trading_enabled: false,
+        status: "ACTIVE" as const,
+      };
+      ctx.state.user = updated;
+
+      await this.safeAnswer(ctx, "Switched to Alerts Only.");
+
+      if (this.pool) {
+        const prefService = new InstrumentPreferenceService(this.pool);
+        const existingPrefs = await prefService.getUserPreferenceRows(user.id);
+        if (existingPrefs.size === 0) {
+          await prefService.seedDefaults(user.id, ["cash"]);
+        }
+        const types = await prefService.getAvailableInstrumentTypes();
+        const enabledSet = await prefService.getUserEnabledInstruments(user.id);
+        await this.editOrSendScreen(
+          ctx,
+          buildInstrumentPickerMenu({
+            types,
+            enabledSet,
+            isOnboarding: true,
+            notice: "✅ Switched to <b>Alerts Only</b> mode.",
+          }),
+        );
+        return;
+      }
+
+      await this.editOrSendScreen(ctx, buildMainMenu(updated));
     }
   }
 
@@ -663,6 +816,18 @@ export class OnboardingHandler {
     const user = ctx.state.user;
     if (!user) return;
 
+    if (user.mode === "ALERTS_ONLY") {
+      await ctx.reply(
+        `ℹ️ You're currently in <b>Alerts Only</b> mode with no broker connected.\n` +
+          `Tap below to connect a broker and upgrade to Trade Execution.`,
+        {
+          parse_mode: "HTML",
+          reply_markup: buildUpgradeToExecutionMarkup(),
+        },
+      );
+      return;
+    }
+
     const activeTrades = await this.userService.countActiveTrades(user.id);
     if (user.trading_enabled || activeTrades > 0) {
       await this.sendScreen(
@@ -781,13 +946,18 @@ export class OnboardingHandler {
       }
 
       // Persist only after live verification succeeds
+      const isUpgrade = user.status === "ACTIVE" && user.mode === "ALERTS_ONLY";
       if (session.broker === "dhan" && session.clientId) {
         await this.userService.setDhanClientId(user.id, session.clientId);
       } else {
         await this.userService.setBroker(user.id, session.broker, verification.accountId ?? null);
       }
       await this.userService.setBrokerCredentials(user.id, creds);
-      await this.userService.markOnboarded(user.id);
+      if (isUpgrade) {
+        await this.userService.upgradeToExecution(user.id);
+      } else {
+        await this.userService.markOnboarded(user.id);
+      }
 
       if (this.redis) {
         await this.redis.set(
@@ -803,10 +973,13 @@ export class OnboardingHandler {
 
       await this.sessions.clear(chatId);
 
-      const note =
+      const brokerNote =
         session.broker === "groww"
           ? `ℹ️ Remember to whitelist this server's static IP on Groww API Keys.`
           : `📡 IP whitelist will be checked when you enable trading.`;
+      const note = isUpgrade
+        ? `${brokerNote}\n🔔 Your alert preferences and history were preserved.`
+        : brokerNote;
 
       await this.updatePrompt(ctx, chatId, session, buildConnectedScreen(session.broker, note));
     } catch (err: any) {
@@ -850,6 +1023,17 @@ export class OnboardingHandler {
     const user = ctx.state.user;
     if (!user) {
       await this.sendScreen(ctx, buildWelcomeMenu());
+      return;
+    }
+    if (user.mode === "ALERTS_ONLY") {
+      await ctx.reply(
+        `ℹ️ You're currently in <b>Alerts Only</b> mode — no broker token is needed.\n` +
+          `Upgrade anytime to connect a broker.`,
+        {
+          parse_mode: "HTML",
+          reply_markup: buildUpgradeToExecutionMarkup(),
+        },
+      );
       return;
     }
     await this.renewAndStoreToken(ctx, user, false);
@@ -1037,6 +1221,11 @@ export class OnboardingHandler {
     } catch {
       // Ignore expired callback queries
     }
+  }
+
+  private getGreetingName(ctx: UserContext): string | undefined {
+    const name = ctx.from?.first_name || ctx.from?.username;
+    return name ? String(name) : undefined;
   }
 
   private getChatId(ctx: UserContext): string | null {

@@ -43,6 +43,14 @@ export class UserService {
     return this.repo.getActiveUsers();
   }
 
+  async getAlertEligibleUsers(): Promise<UserRow[]> {
+    return this.repo.getAlertEligibleUsers();
+  }
+
+  async findByIdentifier(identifier: string): Promise<UserRow | null> {
+    return this.repo.findByIdentifier(identifier);
+  }
+
   // ─── Registration ──────────────────────────────────────────────────
 
   async register(data: {
@@ -103,6 +111,21 @@ export class UserService {
 
   async setTradingEnabled(userId: number, enabled: boolean): Promise<void> {
     await this.repo.setTradingEnabled(userId, enabled);
+    await this.invalidateCache(userId);
+  }
+
+  async setAlertsEnabled(userId: number, enabled: boolean): Promise<void> {
+    await this.repo.setAlertsEnabled(userId, enabled);
+    await this.invalidateCache(userId);
+  }
+
+  async activateAlertsOnly(userId: number): Promise<void> {
+    await this.repo.activateAlertsOnly(userId);
+    await this.invalidateCache(userId);
+  }
+
+  async upgradeToExecution(userId: number): Promise<void> {
+    await this.repo.upgradeToExecution(userId);
     await this.invalidateCache(userId);
   }
 

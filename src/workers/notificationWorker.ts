@@ -15,10 +15,11 @@ import type { Pool } from "pg";
 import type { NotificationJob } from "../queues/jobs";
 import { QUEUE_NAMES } from "../queues/queueRegistry";
 import { UserRepository } from "../modules/user/userRepository";
+import { AlertDispatchService } from "../services/alertDispatchService";
 import { jobLogContext, logError, logInfo, runWithLogContext } from "../services/logger";
 
 export interface TelegramSender {
-  sendMessage(chatId: string, text: string, parseMode?: string): Promise<void>;
+  sendMessage(chatId: string, text: string, parseMode?: string): Promise<number | void>;
 }
 
 export function createNotificationWorker(
@@ -27,12 +28,15 @@ export function createNotificationWorker(
   telegramSender: TelegramSender,
   loggerChatId: string,
   opsChatId?: string,
+  redisCache?: Redis,
 ): Worker<NotificationJob> {
+  const alertDispatch = new AlertDispatchService(pool, redisCache);
+
   const worker = new Worker<NotificationJob>(
     QUEUE_NAMES.NOTIFICATION,
     async (job: Job<NotificationJob>) =>
       runWithLogContext(jobLogContext(job), async () => {
-        const { userId, chatId, text, parseMode, channel } = job.data;
+        const { userId, chatId, text, parseMode, channel, alertMeta } = job.data;
 
         // Resolve chatId: explicit override wins
         let targetChatId = chatId;
@@ -62,6 +66,45 @@ export function createNotificationWorker(
         if (!targetChatId) {
           throw new Error(`No chat ID resolvable for notification job ${job.id}`);
         }
+
+        // Trade recommendation alerts: atomic dedupe + daily cap guard
+        if (alertMeta && userId) {
+          const reservation = await alertDispatch.reserveDelivery({
+            userId,
+            recoId: alertMeta.recoId,
+            deliveryDate: alertMeta.deliveryDate,
+            instrumentType: alertMeta.instrumentType,
+            symbol: alertMeta.symbol,
+          });
+
+          if (reservation !== "RESERVED") {
+            logInfo(
+              `ALERT_SKIPPED userId=${userId} recoId=${alertMeta.recoId} reason=${reservation}`,
+            );
+            return { sent: false, reason: reservation, chatId: targetChatId, channel };
+          }
+
+          try {
+            const msgId = await telegramSender.sendMessage(targetChatId, text, parseMode);
+            await alertDispatch.markSent(userId, alertMeta.recoId, msgId ?? null);
+            logInfo(`ALERT_SENT userId=${userId} recoId=${alertMeta.recoId}`);
+            return {
+              sent: true,
+              chatId: targetChatId,
+              channel,
+              recoId: alertMeta.recoId,
+              messageId: msgId ?? null,
+            };
+          } catch (err: any) {
+            await alertDispatch.markFailed(
+              userId,
+              alertMeta.recoId,
+              err?.message ?? "Telegram send failed",
+            );
+            throw err;
+          }
+        }
+
         await telegramSender.sendMessage(targetChatId, text, parseMode);
         logInfo(`NOTIFY_SENT channel=${channel}`);
 

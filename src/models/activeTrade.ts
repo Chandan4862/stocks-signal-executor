@@ -3,7 +3,7 @@ export interface ActiveTrade {
   reco_id?: number;
   user_id?: number;
   asset_class: "equity";
-  instrument_type: "cash" | "options";
+  instrument_type: string;
   instrument?: string; // e.g., STK
   reco_type: "buy" | "sell";
   reco_category?: string;

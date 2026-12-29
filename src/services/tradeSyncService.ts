@@ -67,8 +67,10 @@ export class TradeSyncService {
     }
 
     const sc_symbol = String(raw.sc_symbol || meta?.sc_symbol || "").toUpperCase();
-    const instrument_type_raw = String(raw.instrument_type || "cash").toLowerCase();
-    const instrument_type = instrument_type_raw === InstrumentType.OPTIONS ? "options" : "cash";
+    const instrument_type =
+      String(raw.instrument_type || "cash")
+        .trim()
+        .toLowerCase() || "cash";
     return {
       id: Number(raw.id),
       reco_id: raw.reco_id ? Number(raw.reco_id) : undefined,
@@ -158,7 +160,9 @@ export class TradeSyncService {
     const exitPrice = asNum(raw.exit_price ?? meta?.exit_price);
     const closedOn = raw.closed_on_dt || meta?.closed_on || undefined;
 
-    const instrument_type_raw = String(raw.instrument_type || "cash").toLowerCase();
+    const instrument_type_raw = String(raw.instrument_type || "cash")
+      .trim()
+      .toLowerCase();
     const instrument_type = instrument_type_raw === InstrumentType.OPTIONS ? "options" : "cash";
 
     return {
@@ -166,7 +170,7 @@ export class TradeSyncService {
       reco_id: raw.reco_id ? Number(raw.reco_id) : undefined,
       user_id: raw.user_id ? Number(raw.user_id) : undefined,
       asset_class: "equity",
-      instrument_type: "cash",
+      instrument_type,
       instrument: raw.instrument ? String(raw.instrument) : undefined,
       reco_type: String(raw.reco_type).toLowerCase() === "sell" ? "sell" : "buy",
       reco_category: raw.reco_category || undefined,

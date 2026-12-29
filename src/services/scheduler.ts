@@ -29,16 +29,20 @@ import { HolidayService } from "./holidayService";
 import { ConfigService } from "./configService";
 import { TelegramService } from "./telegramService";
 import { UserRepository } from "../modules/user/userRepository";
+import { AlertDispatchService, resolveRecoId } from "./alertDispatchService";
+import { formatTradeAlert } from "../telegram/ui/messageFormatter";
 import { logError, logInfo, logWarn, runWithLogContext } from "./logger";
 import { QUEUE_NAMES, type QueueName } from "../queues/queueRegistry";
 import {
   makeJobId,
   todayKey,
+  type NotificationJob,
   type TradeExecutionJob,
   type TradeMonitorJob,
   type ReconciliationJob,
   type TokenRenewalJob,
 } from "../queues/jobs";
+import type { ActiveTrade } from "../models/activeTrade";
 
 export class Scheduler {
   private tradeScanTimer: NodeJS.Timeout | null = null;
@@ -203,6 +207,11 @@ export class Scheduler {
     // 1.5. Persist unique global recommendations (independent of user_id)
     await this.upsertRecos(actives);
 
+    const traceId = `scan-${todayKey()}-${Date.now()}`;
+
+    // 1.75. Fan out trade alerts to alert-eligible users (independent of broker tokens)
+    await this.enqueueAlertJobs(actives, traceId);
+
     // 2. Get all active users with trading enabled
     const users = await userRepo.getActiveUsers();
     if (users.length === 0) {
@@ -214,7 +223,6 @@ export class Scheduler {
     const execQueue = this.queues.get(QUEUE_NAMES.TRADE_EXECUTION);
     if (!execQueue) throw new Error("Trade execution queue not found");
 
-    const traceId = `scan-${todayKey()}-${Date.now()}`;
     let enqueued = 0;
 
     for (const user of users) {
@@ -250,21 +258,79 @@ export class Scheduler {
   }
 
   /**
+   * Fan out trade alerts to users with alerts_enabled = TRUE via the
+   * NOTIFICATION queue. Pre-filters by instrument preference, durable
+   * reco_id deduplication, and remaining daily IST alert cap.
+   */
+  private async enqueueAlertJobs(actives: ActiveTrade[], traceId: string): Promise<void> {
+    const notifQueue = this.queues.get(QUEUE_NAMES.NOTIFICATION);
+    if (!notifQueue) {
+      logWarn("APP_EVENT action=Scheduler.alertFanout message=notification_queue_missing");
+      return;
+    }
+
+    const userRepo = new UserRepository(this.store.pool);
+    const alertUsers = await userRepo.getAlertEligibleUsers();
+    if (alertUsers.length === 0) return;
+
+    const dispatch = new AlertDispatchService(this.store.pool, this.redis);
+    const deliveryDate = todayKey();
+    let enqueued = 0;
+
+    for (const user of alertUsers) {
+      await runWithLogContext({ userId: user.id, traceId }, async () => {
+        const eligible = await dispatch.filterEligibleSignals(user.id, actives, deliveryDate);
+        for (const signal of eligible) {
+          const recoId = resolveRecoId(signal);
+          const jobId = makeJobId(["alert", user.id, recoId]);
+          await notifQueue.add(
+            "reco-alert",
+            {
+              userId: user.id,
+              channel: "user",
+              text: formatTradeAlert(signal),
+              parseMode: "HTML",
+              traceId,
+              enqueuedAt: new Date().toISOString(),
+              alertMeta: {
+                recoId,
+                deliveryDate,
+                instrumentType: signal.instrument_type,
+                symbol: signal.sc_symbol,
+              },
+            } as NotificationJob,
+            { jobId },
+          );
+          enqueued++;
+        }
+      });
+    }
+
+    logInfo(
+      `APP_EVENT action=Scheduler.alertFanout enqueued=${enqueued} users=${alertUsers.length} signals=${actives.length} traceId=${traceId}`,
+    );
+  }
+
+  /**
    * Persist unique active recommendations once per scan (not tied to user_id).
    * Preserves first-seen reco snapshot; updates last_seen_at on subsequent scans.
    */
   private async upsertRecos(
-    actives: { id: number; sc_symbol?: string; instrument_type?: string }[],
+    actives: { id: number; reco_id?: number; sc_symbol?: string; instrument_type?: string }[],
   ): Promise<void> {
-    const unique = new Map<number, { id: number; sc_symbol?: string; instrument_type?: string }>();
+    const unique = new Map<
+      number,
+      { id: number; reco_id?: number; sc_symbol?: string; instrument_type?: string }
+    >();
     for (const at of actives) {
-      if (at.id != null && Number.isFinite(at.id) && !unique.has(at.id)) {
-        unique.set(at.id, at);
+      const recoId = resolveRecoId(at);
+      if (Number.isFinite(recoId) && !unique.has(recoId)) {
+        unique.set(recoId, at);
       }
     }
     if (unique.size === 0) return;
 
-    const rows = Array.from(unique.values());
+    const entries = Array.from(unique.entries());
     try {
       await this.store.pg.query(
         `INSERT INTO recos (reco_id, symbol, instrument_type, reco, first_seen_at, last_seen_at)
@@ -280,10 +346,10 @@ export class Scheduler {
            instrument_type = COALESCE(recos.instrument_type, EXCLUDED.instrument_type),
            last_seen_at = NOW()`,
         [
-          rows.map((at) => at.id),
-          rows.map((at) => String(at.sc_symbol || "").toUpperCase() || null),
-          rows.map((at) => (at.instrument_type ? String(at.instrument_type).trim() : null)),
-          rows.map((at) => JSON.stringify(at)),
+          entries.map(([recoId]) => recoId),
+          entries.map(([, at]) => String(at.sc_symbol || "").toUpperCase() || null),
+          entries.map(([, at]) => (at.instrument_type ? String(at.instrument_type).trim() : null)),
+          entries.map(([, at]) => JSON.stringify(at)),
         ],
       );
     } catch (err: any) {

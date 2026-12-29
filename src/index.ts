@@ -16,6 +16,8 @@ import { OnboardingHandler } from "./telegram/handlers/onboardingHandler";
 import { TradingHandler } from "./telegram/handlers/tradingHandler";
 import { ConfigHandler } from "./telegram/handlers/configHandler";
 import { IpHandler } from "./telegram/handlers/ipHandler";
+import { InstrumentHandler } from "./telegram/handlers/instrumentHandler";
+import { AdminHandler } from "./telegram/handlers/adminHandler";
 import { UserResolverMiddleware } from "./telegram/middleware/userResolver";
 import { Client } from "pg";
 
@@ -58,13 +60,19 @@ async function main() {
     opsChatId: config.telegram.opsChatId,
     adminUserId: config.telegram.adminUserId,
   });
-  const onboardingHandler = new OnboardingHandler(userService, vault, redis);
+  const onboardingHandler = new OnboardingHandler(userService, vault, redis, store.pool);
   const tradingHandler = new TradingHandler(userRepo, redis, queues, config, store.pool, vault);
   const configHandler = new ConfigHandler(store.pool, redis);
   const ipHandler = new IpHandler(
     store.pool,
     redis,
     queues,
+    config.telegram.opsChatId,
+    config.telegram.adminUserId,
+  );
+  const instrumentHandler = new InstrumentHandler(store.pool, userService);
+  const adminHandler = new AdminHandler(
+    store.pool,
     config.telegram.opsChatId,
     config.telegram.adminUserId,
   );
@@ -76,6 +84,8 @@ async function main() {
     tradingHandler,
     configHandler,
     ipHandler,
+    instrumentHandler,
+    adminHandler,
   );
 
   // --- Scheduler (enqueue-only) ---

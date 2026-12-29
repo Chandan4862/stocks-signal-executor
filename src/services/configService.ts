@@ -23,7 +23,11 @@ const DEFAULTS: Record<string, string> = {
   tsl_increment_rs: "2",
   tsl_initial_sl_pct: "3",
   tsl_trailing_step_pct: "1",
+  max_daily_alerts: "5",
 };
+
+/** Keys that allow 0 (meaning unlimited) and must be whole numbers. */
+const NON_NEGATIVE_INT_KEYS = new Set<string>(["max_daily_alerts"]);
 
 /** User-editable settings exposed in the Telegram /config menu (excludes internal TSL keys). */
 export const USER_CONFIG_KEYS = [
@@ -39,6 +43,7 @@ const DESCRIPTIONS: Record<string, string> = {
   max_trade_capital: "Max total deployed capital (₹)",
   per_trade_capital: "Capital per trade (₹)",
   max_active_trades: "Max concurrent active trades",
+  max_daily_alerts: "Max alerts per day (0 = unlimited)",
 };
 
 export class ConfigService {
@@ -107,9 +112,9 @@ export class ConfigService {
       return { ok: false, message: `Unknown key "${key}".\nValid keys: ${validKeys}` };
     }
 
-    const parsed = Number(value);
-    if (isNaN(parsed) || parsed <= 0) {
-      return { ok: false, message: `Invalid value "${value}" — must be a positive number.` };
+    const validationError = this.validateKeyValue(key, value);
+    if (validationError) {
+      return { ok: false, message: validationError };
     }
 
     try {
@@ -123,6 +128,20 @@ export class ConfigService {
     } catch (err: any) {
       return { ok: false, message: "Couldn't save that setting right now. Please try again." };
     }
+  }
+
+  /**
+   * Remove a per-user config override so the user inherits the global default.
+   */
+  async resetForUser(userId: number, key: string): Promise<{ ok: boolean; removed: boolean }> {
+    if (!DEFAULTS[key]) {
+      return { ok: false, removed: false };
+    }
+    const res = await this.pg.query("DELETE FROM user_config WHERE user_id = $1 AND key = $2", [
+      userId,
+      key,
+    ]);
+    return { ok: true, removed: (res.rowCount ?? 0) > 0 };
   }
 
   /* ------------------------------------------------------------------ */
@@ -139,6 +158,10 @@ export class ConfigService {
 
   get maxActiveTrades(): number {
     return this.num("max_active_trades");
+  }
+
+  get maxDailyAlerts(): number {
+    return this.num("max_daily_alerts");
   }
 
   get tsl() {
@@ -168,11 +191,11 @@ export class ConfigService {
       };
     }
 
-    const parsed = Number(value);
-    if (isNaN(parsed) || parsed <= 0) {
+    const validationError = this.validateKeyValue(key, value);
+    if (validationError) {
       return {
         ok: false,
-        message: `Invalid value "${value}" — must be a positive number.`,
+        message: validationError,
       };
     }
 
@@ -247,6 +270,20 @@ export class ConfigService {
   /* ------------------------------------------------------------------ */
   /*  Internal                                                           */
   /* ------------------------------------------------------------------ */
+
+  private validateKeyValue(key: string, value: string): string | null {
+    const parsed = Number(value);
+    if (NON_NEGATIVE_INT_KEYS.has(key)) {
+      if (value.trim() === "" || !Number.isInteger(parsed) || parsed < 0) {
+        return `Invalid value "${value}" — must be a non-negative whole number (0 = unlimited).`;
+      }
+      return null;
+    }
+    if (value.trim() === "" || isNaN(parsed) || parsed <= 0) {
+      return `Invalid value "${value}" — must be a positive number.`;
+    }
+    return null;
+  }
 
   private num(key: string): number {
     const val = this.cache.get(key) ?? DEFAULTS[key];

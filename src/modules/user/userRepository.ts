@@ -5,6 +5,8 @@
 
 import type { Pool } from "pg";
 
+export type UserMode = "EXECUTION" | "ALERTS_ONLY";
+
 export interface UserRow {
   id: number;
   telegram_chat_id: string;
@@ -16,7 +18,9 @@ export interface UserRow {
   broker: string;
   broker_account_id: string | null;
   status: "ONBOARDING" | "ACTIVE" | "PAUSED" | "SUSPENDED";
+  mode: UserMode;
   trading_enabled: boolean;
+  alerts_enabled: boolean;
   onboarded_at: Date | null;
   created_at: Date;
   updated_at: Date;
@@ -42,6 +46,41 @@ export class UserRepository {
       "SELECT * FROM users WHERE status = 'ACTIVE' AND trading_enabled = TRUE",
     );
     return rows;
+  }
+
+  async getAlertEligibleUsers(): Promise<UserRow[]> {
+    const { rows } = await this.pool.query(
+      "SELECT * FROM users WHERE status = 'ACTIVE' AND alerts_enabled = TRUE ORDER BY id",
+    );
+    return rows;
+  }
+
+  async findByIdentifier(identifier: string): Promise<UserRow | null> {
+    const trimmed = identifier.trim();
+    if (!trimmed) return null;
+
+    if (trimmed.startsWith("@")) {
+      const username = trimmed.slice(1);
+      const { rows } = await this.pool.query(
+        "SELECT * FROM users WHERE LOWER(telegram_username) = LOWER($1) LIMIT 1",
+        [username],
+      );
+      return rows[0] ?? null;
+    }
+
+    if (/^\d+$/.test(trimmed)) {
+      const { rows } = await this.pool.query(
+        "SELECT * FROM users WHERE id = $1::bigint OR telegram_chat_id = $2 ORDER BY (id = $1::bigint) DESC LIMIT 1",
+        [trimmed, trimmed],
+      );
+      return rows[0] ?? null;
+    }
+
+    const { rows } = await this.pool.query(
+      "SELECT * FROM users WHERE telegram_chat_id = $1 OR LOWER(telegram_username) = LOWER($1) LIMIT 1",
+      [trimmed],
+    );
+    return rows[0] ?? null;
   }
 
   async getAllUsers(): Promise<UserRow[]> {
@@ -74,6 +113,39 @@ export class UserRepository {
     await this.pool.query(
       "UPDATE users SET trading_enabled = $1, updated_at = NOW() WHERE id = $2",
       [enabled, userId],
+    );
+  }
+
+  async setAlertsEnabled(userId: number, enabled: boolean): Promise<void> {
+    await this.pool.query(
+      "UPDATE users SET alerts_enabled = $1, updated_at = NOW() WHERE id = $2",
+      [enabled, userId],
+    );
+  }
+
+  async activateAlertsOnly(userId: number): Promise<void> {
+    await this.pool.query(
+      `UPDATE users
+       SET mode = 'ALERTS_ONLY',
+           alerts_enabled = TRUE,
+           trading_enabled = FALSE,
+           status = 'ACTIVE',
+           onboarded_at = COALESCE(onboarded_at, NOW()),
+           updated_at = NOW()
+       WHERE id = $1`,
+      [userId],
+    );
+  }
+
+  async upgradeToExecution(userId: number): Promise<void> {
+    await this.pool.query(
+      `UPDATE users
+       SET mode = 'EXECUTION',
+           status = 'ACTIVE',
+           onboarded_at = COALESCE(onboarded_at, NOW()),
+           updated_at = NOW()
+       WHERE id = $1`,
+      [userId],
     );
   }
 

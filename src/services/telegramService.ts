@@ -17,6 +17,8 @@ import type { OnboardingHandler } from "../telegram/handlers/onboardingHandler";
 import type { TradingHandler } from "../telegram/handlers/tradingHandler";
 import type { ConfigHandler } from "../telegram/handlers/configHandler";
 import type { IpHandler } from "../telegram/handlers/ipHandler";
+import type { InstrumentHandler } from "../telegram/handlers/instrumentHandler";
+import type { AdminHandler } from "../telegram/handlers/adminHandler";
 import { CALLBACKS } from "../telegram/ui/menus";
 
 export class TelegramService {
@@ -50,8 +52,18 @@ export class TelegramService {
     trading: TradingHandler,
     config: ConfigHandler,
     ip?: IpHandler,
+    instruments?: InstrumentHandler,
+    admin?: AdminHandler,
   ): void {
-    this.registerMultiUserHandlers(userResolver, onboarding, trading, config, ip);
+    this.registerMultiUserHandlers(
+      userResolver,
+      onboarding,
+      trading,
+      config,
+      ip,
+      instruments,
+      admin,
+    );
   }
 
   /* ------------------------------------------------------------------ */
@@ -77,6 +89,7 @@ export class TelegramService {
           .setMyCommands([
             { command: "start", description: "Open main menu" },
             { command: "status", description: "View account status" },
+            { command: "instruments", description: "Choose alert instruments" },
             { command: "enable", description: "Enable auto-trading" },
             { command: "disable", description: "Pause auto-trading" },
             { command: "config", description: "View or update settings" },
@@ -167,6 +180,8 @@ export class TelegramService {
     trading: TradingHandler,
     config: ConfigHandler,
     ip?: IpHandler,
+    instruments?: InstrumentHandler,
+    admin?: AdminHandler,
   ): void {
     // User resolver middleware — attaches user to ctx.state for all subsequent handlers
     this.bot.use(userResolver.middleware() as any);
@@ -216,6 +231,20 @@ export class TelegramService {
       );
     }
 
+    // Instrument preference command (multi-user)
+    if (instruments) {
+      this.bot.command("instruments", (ctx) =>
+        instruments.handleInstruments(ctx as unknown as UserContext),
+      );
+    }
+
+    // Admin commands (Ops Group)
+    if (admin) {
+      this.bot.command("alert_limit", (ctx) =>
+        admin.handleAlertLimit(ctx as unknown as UserContext),
+      );
+    }
+
     // Inline keyboard callback routers
     this.bot.action(/^(menu|onb|brk):/, (ctx) => {
       const data = (ctx.callbackQuery as any)?.data ?? "";
@@ -233,6 +262,22 @@ export class TelegramService {
       const data = (ctx.callbackQuery as any)?.data ?? "";
       return config.handleCallback(ctx as unknown as UserContext, data);
     });
+    if (instruments) {
+      this.bot.action(/^inst:/, (ctx) => {
+        const data = (ctx.callbackQuery as any)?.data ?? "";
+        return instruments.handleCallback(ctx as unknown as UserContext, data);
+      });
+      this.bot.action(/^alr:/, (ctx) => {
+        const data = (ctx.callbackQuery as any)?.data ?? "";
+        return instruments.handleAlertToggle(ctx as unknown as UserContext, data);
+      });
+    }
+    if (admin) {
+      this.bot.action(/^adm:/, (ctx) => {
+        const data = (ctx.callbackQuery as any)?.data ?? "";
+        return admin.handleCallback(ctx as unknown as UserContext, data);
+      });
+    }
     if (ip) {
       this.bot.action(CALLBACKS.IP_STATUS, (ctx) =>
         ip.handleIpStatus(ctx as unknown as UserContext, true),
