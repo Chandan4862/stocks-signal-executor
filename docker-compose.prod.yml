@@ -88,7 +88,7 @@ services:
     ports:
       - "${PG_PORT:-5432}:5432"
     volumes:
-      - postgres-data-prod:/var/lib/postgresql/data
+      - postgres-data:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 10s
@@ -132,7 +132,7 @@ services:
     restart: unless-stopped
 
 volumes:
-  postgres-data-prod:
+  postgres-data:
     driver: local
   redis-data-prod:
     driver: local
