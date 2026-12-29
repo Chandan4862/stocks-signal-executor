@@ -130,7 +130,8 @@ Shared schema with `user_id` on tenant tables.
 | `app_config`                | Global trading defaults                                                                 |
 | `trades`                    | One row per signal id; `user_id` column; PK is still `id`                               |
 | `idempotency`               | PK `(user_id, action_key)`                                                              |
-| `reco_scan_log`             | Per-user scan outcomes                                                                  |
+| `recos`                     | Global unique analyst recommendations (no `user_id`)                                    |
+| `user_reco_results`         | Per-user reco outcomes and skip reasons; PK `(user_id, reco_id)`                        |
 | `pnl_records`               | Realized PnL                                                                            |
 | `postback_log`              | Dhan webhook payloads                                                                   |
 | `instrument_list_nse_eq`    | Global instrument catalog                                                               |

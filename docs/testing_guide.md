@@ -48,7 +48,7 @@ curl -s http://localhost:4000/admin/signals | python3 -m json.tool | head -5
 ### Step 1C: Clear old rows for the test user
 
 ```bash
-dbcli "DELETE FROM reco_scan_log WHERE user_id = 2;"
+dbcli "DELETE FROM user_reco_results WHERE user_id = 2;"
 dbcli "DELETE FROM idempotency WHERE user_id = 2;"
 dbcli "DELETE FROM trades WHERE user_id = 2;"
 ```
@@ -69,7 +69,7 @@ Worker will process shortly.
 dbcli "SELECT id, symbol, state, entry_price, buy_order_id, security_id FROM trades WHERE user_id = 2;"
 curl -s http://localhost:4000/v2/forever/orders | python3 -m json.tool
 redcli ZRANGE "bull:trade-execution:completed" 0 -1
-dbcli "SELECT reco_id, symbol, outcome, skip_reason FROM reco_scan_log WHERE user_id = 2;"
+dbcli "SELECT r.reco_id, r.symbol, r.instrument_type, ur.outcome, ur.skip_reason FROM user_reco_results ur LEFT JOIN recos r ON r.reco_id = ur.reco_id WHERE ur.user_id = 2;"
 ```
 
 **Expected DB state:**

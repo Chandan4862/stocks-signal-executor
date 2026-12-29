@@ -29,7 +29,7 @@ import { HolidayService } from "./holidayService";
 import { ConfigService } from "./configService";
 import { TelegramService } from "./telegramService";
 import { UserRepository } from "../modules/user/userRepository";
-import { logError, logInfo, runWithLogContext } from "./logger";
+import { logError, logInfo, logWarn, runWithLogContext } from "./logger";
 import { QUEUE_NAMES, type QueueName } from "../queues/queueRegistry";
 import {
   makeJobId,
@@ -200,6 +200,9 @@ export class Scheduler {
       return;
     }
 
+    // 1.5. Persist unique global recommendations (independent of user_id)
+    await this.upsertRecos(actives);
+
     // 2. Get all active users with trading enabled
     const users = await userRepo.getActiveUsers();
     if (users.length === 0) {
@@ -244,6 +247,48 @@ export class Scheduler {
     logInfo(
       `APP_EVENT action=Scheduler.tradeScan enqueued=${enqueued} users=${users.length} signals=${actives.length} traceId=${traceId}`,
     );
+  }
+
+  /**
+   * Persist unique active recommendations once per scan (not tied to user_id).
+   * Preserves first-seen reco snapshot; updates last_seen_at on subsequent scans.
+   */
+  private async upsertRecos(
+    actives: { id: number; sc_symbol?: string; instrument_type?: string }[],
+  ): Promise<void> {
+    const unique = new Map<number, { id: number; sc_symbol?: string; instrument_type?: string }>();
+    for (const at of actives) {
+      if (at.id != null && Number.isFinite(at.id) && !unique.has(at.id)) {
+        unique.set(at.id, at);
+      }
+    }
+    if (unique.size === 0) return;
+
+    const rows = Array.from(unique.values());
+    try {
+      await this.store.pg.query(
+        `INSERT INTO recos (reco_id, symbol, instrument_type, reco, first_seen_at, last_seen_at)
+         SELECT
+           x.reco_id,
+           NULLIF(UPPER(x.symbol), ''),
+           NULLIF(LOWER(TRIM(x.instrument_type)), ''),
+           x.reco,
+           NOW(),
+           NOW()
+         FROM UNNEST($1::bigint[], $2::text[], $3::text[], $4::jsonb[]) AS x(reco_id, symbol, instrument_type, reco)
+         ON CONFLICT (reco_id) DO UPDATE SET
+           instrument_type = COALESCE(recos.instrument_type, EXCLUDED.instrument_type),
+           last_seen_at = NOW()`,
+        [
+          rows.map((at) => at.id),
+          rows.map((at) => String(at.sc_symbol || "").toUpperCase() || null),
+          rows.map((at) => (at.instrument_type ? String(at.instrument_type).trim() : null)),
+          rows.map((at) => JSON.stringify(at)),
+        ],
+      );
+    } catch (err: any) {
+      logWarn(`Failed to upsert recos: ${err?.message ?? String(err)}`);
+    }
   }
 
   /* ------------------------------------------------------------------ */

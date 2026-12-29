@@ -37,15 +37,7 @@ export class TradeEntryService {
     for (const at of actives) {
       // Only process cash instruments
       if (!(await this.isCashInstrument(at, audit))) {
-        await this.logRecoScan(
-          store,
-          at,
-          "SKIPPED",
-          "Non-cash instrument",
-          undefined,
-          undefined,
-          userId,
-        );
+        await this.recordUserRecoResult(store, at.id, "SKIPPED", "Non-cash instrument", userId);
         continue;
       }
 
@@ -58,20 +50,23 @@ export class TradeEntryService {
           [`buy:${id}`, userId ?? 1],
         );
         if (idempRes.rows.length > 0) {
-          await this.logRecoScan(
+          await audit.info(LifecycleEvents.SKIP_TRADE, {
+            id,
+            symbol: at.sc_symbol,
+            reason: "Already processed (idempotency)",
+          });
+          await this.recordUserRecoResult(
             store,
-            at,
+            at.id,
             "SKIPPED",
             "Already processed (idempotency)",
-            undefined,
-            undefined,
             userId,
           );
           continue;
         }
 
         // Validate & resolve trade params (includes trade count + capital guards)
-        const validated = await this.validateAndResolveTrade(
+        const validation = await this.validateAndResolveTrade(
           at,
           store,
           broker,
@@ -82,18 +77,11 @@ export class TradeEntryService {
           configSvc,
           userId,
         );
-        if (!validated) {
-          await this.logRecoScan(
-            store,
-            at,
-            "SKIPPED",
-            "Validation failed",
-            undefined,
-            undefined,
-            userId,
-          );
+        if (!validation.ok) {
+          await this.recordUserRecoResult(store, at.id, "SKIPPED", validation.reason, userId);
           continue;
         }
+        const validated = validation.trade;
 
         // Place order
         const buyRes = await this.placeForeverEntry(broker, validated);
@@ -101,15 +89,7 @@ export class TradeEntryService {
         // Persist state (idempotency, trade record, audit)
         await this.persistBuyState(store, audit, validated, buyRes, at, userId);
 
-        await this.logRecoScan(
-          store,
-          at,
-          "PLACED",
-          null,
-          validated.entryPrice,
-          validated.quantity,
-          userId,
-        );
+        await this.recordUserRecoResult(store, at.id, "PLACED", null, userId);
       } catch (err: any) {
         const payload =
           err instanceof BrokerApiError
@@ -130,15 +110,7 @@ export class TradeEntryService {
             `Symbol: ${String(at.sc_symbol || "").toUpperCase() || "unknown"}\n` +
             `Error: ${err?.message ?? String(err)}`,
         );
-        await this.logRecoScan(
-          store,
-          at,
-          "ERROR",
-          err?.message ?? String(err),
-          undefined,
-          undefined,
-          userId,
-        );
+        await this.recordUserRecoResult(store, at.id, "ERROR", err?.message ?? String(err), userId);
       }
     }
   }
@@ -165,7 +137,7 @@ export class TradeEntryService {
   /**
    * Validate & resolve: securityId, entryPrice, qty, slTrigger, target.
    * Includes max trade count and max capital guards.
-   * Returns ValidatedTrade or null to skip.
+   * Returns validated trade or skip reason.
    */
   private async validateAndResolveTrade(
     at: ActiveTrade,
@@ -177,7 +149,7 @@ export class TradeEntryService {
     instrumentLookup: InstrumentLookupService,
     configSvc: ConfigService,
     userId?: number,
-  ): Promise<ValidatedTrade | null> {
+  ): Promise<{ ok: true; trade: ValidatedTrade } | { ok: false; reason: string }> {
     const id = at.id;
     const symbol = String(at.sc_symbol || "").toUpperCase();
     const activeStates = [TradeState.ENTERED, TradeState.AWAITING_ENTRY];
@@ -191,13 +163,14 @@ export class TradeEntryService {
       );
       const activeCount = Number(countRes.rows?.[0]?.cnt ?? 0);
       if (activeCount >= configSvc.maxActiveTrades) {
+        const reason = "Max active trade limit reached";
         await audit.warn(LifecycleEvents.SKIP_TRADE, {
           id,
-          reason: "Max active trade limit reached",
+          reason,
           activeCount,
           maxActiveTrades: configSvc.maxActiveTrades,
         });
-        return null;
+        return { ok: false, reason };
       }
     } catch (err: any) {
       await audit.error(LifecycleEvents.ERROR_OCCURRED, {
@@ -205,16 +178,14 @@ export class TradeEntryService {
         action: "Check active trade count",
         error: err.message,
       });
-      return null;
+      return { ok: false, reason: `Check active trade count failed: ${err.message}` };
     }
 
     // ── Resolve securityId from instrument_list_nse_eq ────────────────
     if (!symbol) {
-      await audit.error(LifecycleEvents.ERROR_OCCURRED, {
-        id,
-        reason: "Missing sc_symbol — cannot resolve securityId",
-      });
-      return null;
+      const reason = "Missing sc_symbol — cannot resolve securityId";
+      await audit.error(LifecycleEvents.ERROR_OCCURRED, { id, reason });
+      return { ok: false, reason };
     }
 
     const resolved =
@@ -226,12 +197,9 @@ export class TradeEntryService {
         ));
     const securityId = resolved?.instrumentId;
     if (!securityId) {
-      await audit.error(LifecycleEvents.ERROR_OCCURRED, {
-        id,
-        reason: "No instrument found for symbol",
-        symbol,
-      });
-      return null;
+      const reason = "No instrument found for symbol";
+      await audit.error(LifecycleEvents.ERROR_OCCURRED, { id, reason, symbol });
+      return { ok: false, reason };
     }
 
     const cmp = at.cmp ?? 0;
@@ -239,12 +207,9 @@ export class TradeEntryService {
     // ── Resolve entry price ──────────────────────────────────────────
     const entryPrice = (typeof at.entry_price === "number" ? at.entry_price : undefined) ?? cmp;
     if (!entryPrice || entryPrice <= 0) {
-      audit.record(LifecycleEvents.ERROR_OCCURRED, {
-        id,
-        reason: "Invalid entry price",
-        entryPrice,
-      });
-      return null;
+      const reason = "Invalid entry price";
+      await audit.error(LifecycleEvents.ERROR_OCCURRED, { id, reason, entryPrice });
+      return { ok: false, reason };
     }
 
     const entryPrice2 = typeof at.entry_price_2 === "number" ? at.entry_price_2 : undefined;
@@ -254,13 +219,14 @@ export class TradeEntryService {
     const perTradeCapital = (at as any)?.meta?.max_capital ?? configSvc.perTradeCapital;
     const qty = qtyResolver.deriveQty(entryPrice, Number(perTradeCapital));
     if (!qty || qty <= 0) {
-      audit.record(LifecycleEvents.SKIP_TRADE, {
+      const reason = "Derived quantity is 0";
+      await audit.info(LifecycleEvents.SKIP_TRADE, {
         id,
-        reason: "Derived quantity is 0",
+        reason,
         entryPrice,
         capital: perTradeCapital,
       });
-      return null;
+      return { ok: false, reason };
     }
 
     // ── Guard 2: Max deployed capital ────────────────────────────────
@@ -274,14 +240,15 @@ export class TradeEntryService {
       );
       const deployedCapital = Number(capRes.rows?.[0]?.deployed ?? 0);
       if (deployedCapital + newTradeCapital > configSvc.maxTradeCapital) {
+        const reason = "Max deployed capital would be exceeded";
         await audit.warn(LifecycleEvents.SKIP_TRADE, {
           id,
-          reason: "Max deployed capital would be exceeded",
+          reason,
           deployedCapital,
           newTradeCapital,
           maxTradeCapital: configSvc.maxTradeCapital,
         });
-        return null;
+        return { ok: false, reason };
       }
     } catch (err: any) {
       await audit.error(LifecycleEvents.ERROR_OCCURRED, {
@@ -289,7 +256,7 @@ export class TradeEntryService {
         action: "Check deployed capital",
         error: err.message,
       });
-      return null;
+      return { ok: false, reason: `Check deployed capital failed: ${err.message}` };
     }
 
     // ── Resolve SL trigger & target ──────────────────────────────────
@@ -303,17 +270,20 @@ export class TradeEntryService {
         : undefined;
 
     return {
-      id,
-      securityId,
-      symbol,
-      cmp,
-      entryCondition,
-      entryPrice,
-      entryPrice2,
-      quantity: qty,
-      capital: perTradeCapital,
-      slTrigger,
-      target,
+      ok: true,
+      trade: {
+        id,
+        securityId,
+        symbol,
+        cmp,
+        entryCondition,
+        entryPrice,
+        entryPrice2,
+        quantity: qty,
+        capital: perTradeCapital,
+        slTrigger,
+        target,
+      },
     };
   }
 
@@ -436,36 +406,29 @@ export class TradeEntryService {
   }
 
   /**
-   * Log every reco encountered during a scan into reco_scan_log.
-   * Records outcome (PLACED | SKIPPED | ERROR) with optional skip reason.
+   * Persist per-user recommendation evaluation outcome into user_reco_results.
+   * Preserves PLACED so later idempotency re-scans never overwrite it with SKIPPED.
    */
-  private async logRecoScan(
+  private async recordUserRecoResult(
     store: StateStore,
-    at: ActiveTrade,
+    recoId: number,
     outcome: "PLACED" | "SKIPPED" | "ERROR",
     skipReason: string | null,
-    entryPrice?: number,
-    quantity?: number,
     userId?: number,
   ): Promise<void> {
     try {
       await store.pg.query(
-        `INSERT INTO reco_scan_log (reco_id, symbol, outcome, skip_reason, entry_price, quantity, reco, user_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-         ON CONFLICT DO NOTHING`,
-        [
-          at.id,
-          String(at.sc_symbol || "").toUpperCase() || null,
-          outcome,
-          skipReason,
-          entryPrice ?? null,
-          quantity ?? null,
-          JSON.stringify(at),
-          userId ?? null,
-        ],
+        `INSERT INTO user_reco_results (user_id, reco_id, outcome, skip_reason)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (user_id, reco_id) DO UPDATE SET
+           outcome     = EXCLUDED.outcome,
+           skip_reason = EXCLUDED.skip_reason,
+           updated_at  = NOW()
+         WHERE user_reco_results.outcome <> 'PLACED'`,
+        [userId ?? 1, recoId, outcome, skipReason],
       );
     } catch {
-      // Never let scan logging break the main flow
+      // Never let outcome tracking break the main flow
     }
   }
 }
