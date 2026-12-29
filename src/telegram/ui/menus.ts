@@ -106,7 +106,7 @@ function screen(text: string, rows: ReturnType<typeof Markup.button.callback>[][
 export function buildWelcomeMenu(params?: { greetingName?: string }): RenderedScreen {
   const heading = params?.greetingName
     ? `👋 <b>Welcome, ${escapeHtml(params.greetingName)}!</b>`
-    : `👋 <b>Welcome to Stocks Signal Bot</b>`;
+    : `👋 <b>Welcome to CueTrade</b>`;
 
   return screen(
     `${heading}\n` +
