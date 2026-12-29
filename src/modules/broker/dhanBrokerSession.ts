@@ -58,7 +58,6 @@ export class DhanBrokerSession implements BrokerSession {
         timeout: 15_000,
       }),
     );
-
     if (!data?.accessToken) {
       throw new Error("generateAccessToken response missing accessToken");
     }

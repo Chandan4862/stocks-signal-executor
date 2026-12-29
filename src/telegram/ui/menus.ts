@@ -24,12 +24,16 @@ export const CALLBACKS = {
   ONB_BROKER_KITE: "onb:broker:kite",
   ONB_BACK_CLIENT_ID: "onb:back:dhan_client_id",
   ONB_BACK_PIN: "onb:back:dhan_pin",
+  ONB_BACK_DHAN_TOTP: "onb:back:dhan_totp",
   ONB_BACK_GROWW_KEY: "onb:back:groww_api_key",
+  ONB_CONFIRM_TOTP: "onb:confirm_totp",
+  ONB_REGEN_TOTP: "onb:regen_totp",
   ONB_RETRY_VERIFY: "onb:retry_verify",
   ONB_CANCEL: "onb:cancel",
 
   BROKER_INFO: "brk:info",
   BROKER_CHECK: "brk:check",
+  BROKER_RENEW_TOKEN: "brk:renew_token",
   BROKER_RECONNECT: "brk:reconnect",
   BROKER_SWITCH_PROMPT: "brk:switch_prompt",
   BROKER_SWITCH_CONFIRM: "brk:switch_confirm",
@@ -161,7 +165,7 @@ export function buildBrokerPickerMenu(options?: { canGoBack?: boolean }): Render
 export function buildDhanClientIdPrompt(error?: string): RenderedScreen {
   const errLine = error ? `\n\n⚠️ ${escapeHtml(error)}` : "";
   return screen(
-    `<b>Dhan Setup</b> (Step 1 of 3)\n\n` +
+    `<b>Dhan Setup</b> (Step 1 of 4)\n\n` +
       `Send your Dhan Client ID (e.g. <code>1100123456</code>).${errLine}`,
     [
       [
@@ -175,7 +179,7 @@ export function buildDhanClientIdPrompt(error?: string): RenderedScreen {
 export function buildDhanPinPrompt(clientId: string, error?: string): RenderedScreen {
   const errLine = error ? `\n\n⚠️ ${escapeHtml(error)}` : "";
   return screen(
-    `<b>Dhan Setup</b> (Step 2 of 3)\n\n` +
+    `<b>Dhan Setup</b> (Step 2 of 4)\n\n` +
       `Client ID saved: <code>${escapeHtml(maskAccountId(clientId))}</code>\n` +
       `Send your Dhan login PIN.\n` +
       `🔒 Your message will be deleted immediately.${errLine}`,
@@ -191,7 +195,7 @@ export function buildDhanPinPrompt(clientId: string, error?: string): RenderedSc
 export function buildDhanTotpPrompt(error?: string): RenderedScreen {
   const errLine = error ? `\n\n⚠️ ${escapeHtml(error)}` : "";
   return screen(
-    `<b>Dhan Setup</b> (Step 3 of 3)\n\n` +
+    `<b>Dhan Setup</b> (Step 3 of 4)\n\n` +
       `Send your Dhan TOTP secret key (Base32).\n` +
       `🔒 Your message will be deleted immediately.${errLine}`,
     [
@@ -199,6 +203,31 @@ export function buildDhanTotpPrompt(error?: string): RenderedScreen {
         Markup.button.callback("← Back", CALLBACKS.ONB_BACK_PIN),
         Markup.button.callback("✖ Cancel", CALLBACKS.ONB_CANCEL),
       ],
+    ],
+  );
+}
+
+export function buildDhanPortalTotpVerifyScreen(params: {
+  code: string;
+  secondsRemaining: number;
+}): RenderedScreen {
+  const expiryHint =
+    params.secondsRemaining < 8
+      ? `\n⏳ Expiring soon — tap <b>New Code</b> for a fresh 6-digit code.`
+      : "";
+  return screen(
+    `<b>Dhan Setup</b> (Step 4 of 4)\n\n` +
+      `Open <b>web.dhan.co</b> → My Profile → Trading APIs → Enable TOTP, and enter this 6-digit code:\n\n` +
+      `Code: <code>${escapeHtml(params.code)}</code>  <i>(expires in ${params.secondsRemaining}s)</i>${expiryHint}\n\n` +
+      `Tap <b>I've Enabled TOTP</b> once saved in Dhan.\n` +
+      `<i>Already enabled in Dhan? Tap the button below right away.</i>`,
+    [
+      [Markup.button.callback("✅ I've Enabled TOTP", CALLBACKS.ONB_CONFIRM_TOTP)],
+      [
+        Markup.button.callback("🔄 New Code", CALLBACKS.ONB_REGEN_TOTP),
+        Markup.button.callback("← Back", CALLBACKS.ONB_BACK_DHAN_TOTP),
+      ],
+      [Markup.button.callback("✖ Cancel", CALLBACKS.ONB_CANCEL)],
     ],
   );
 }
@@ -262,21 +291,35 @@ export function buildConnectedScreen(broker: string, extraNote?: string): Render
 
 export function buildConnectionErrorScreen(broker: string, reason: string): RenderedScreen {
   const brokerName = escapeHtml(formatBrokerName(broker));
+  const isDhan = broker.toLowerCase() === "dhan";
+  const replayHint = isDhan
+    ? `\n\nIf you just used that code in the Dhan portal, wait a few seconds for the next 30s code and tap <b>Retry Check</b>.`
+    : "";
+  const firstRow = isDhan
+    ? [
+        Markup.button.callback("🔁 Retry Check", CALLBACKS.ONB_RETRY_VERIFY),
+        Markup.button.callback("🔄 Show Code", CALLBACKS.ONB_REGEN_TOTP),
+      ]
+    : [
+        Markup.button.callback("🔁 Retry Check", CALLBACKS.ONB_RETRY_VERIFY),
+        Markup.button.callback("✏️ Re-enter", `${CALLBACKS.ONB_BROKER_PREFIX}${broker}`),
+      ];
+  const secondRow = isDhan
+    ? [
+        Markup.button.callback("✏️ Re-enter", `${CALLBACKS.ONB_BROKER_PREFIX}${broker}`),
+        Markup.button.callback("✖ Cancel", CALLBACKS.ONB_CANCEL),
+      ]
+    : [
+        Markup.button.callback("🔌 Pick Broker", CALLBACKS.ONB_PICK_BROKER),
+        Markup.button.callback("✖ Cancel", CALLBACKS.ONB_CANCEL),
+      ];
+
   return screen(
     `<b>Connection Failed</b> (${brokerName})\n\n` +
       `We couldn't verify your credentials.\n` +
-      `Reason: ${escapeHtml(reason)}\n\n` +
+      `Reason: ${escapeHtml(reason)}${replayHint}\n\n` +
       `Nothing was activated yet.`,
-    [
-      [
-        Markup.button.callback("🔁 Retry Check", CALLBACKS.ONB_RETRY_VERIFY),
-        Markup.button.callback("✏️ Re-enter", `${CALLBACKS.ONB_BROKER_PREFIX}${broker}`),
-      ],
-      [
-        Markup.button.callback("🔌 Pick Broker", CALLBACKS.ONB_PICK_BROKER),
-        Markup.button.callback("✖ Cancel", CALLBACKS.ONB_CANCEL),
-      ],
-    ],
+    [firstRow, secondRow],
   );
 }
 
@@ -305,9 +348,12 @@ export function buildBrokerDetailsScreen(params: {
     [
       [
         Markup.button.callback("✅ Check Now", CALLBACKS.BROKER_CHECK),
-        Markup.button.callback("🔑 Update Creds", CALLBACKS.BROKER_RECONNECT),
+        Markup.button.callback("🔄 Renew Token", CALLBACKS.BROKER_RENEW_TOKEN),
       ],
-      [Markup.button.callback("🔁 Switch Broker", CALLBACKS.BROKER_SWITCH_PROMPT)],
+      [
+        Markup.button.callback("🔑 Update Creds", CALLBACKS.BROKER_RECONNECT),
+        Markup.button.callback("🔁 Switch Broker", CALLBACKS.BROKER_SWITCH_PROMPT),
+      ],
       [Markup.button.callback("← Back to Menu", CALLBACKS.MAIN_MENU)],
     ],
   );

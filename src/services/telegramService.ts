@@ -80,6 +80,7 @@ export class TelegramService {
             { command: "enable", description: "Enable auto-trading" },
             { command: "disable", description: "Pause auto-trading" },
             { command: "config", description: "View or update settings" },
+            { command: "renew_token", description: "Generate a fresh broker token" },
             { command: "ip_status", description: "Check IP whitelist status" },
           ])
           .catch((err) => this.logWarn("setMyCommands", "Failed to register bot menu", err));
@@ -183,6 +184,9 @@ export class TelegramService {
     );
     this.bot.command("switch_broker", (ctx) =>
       onboarding.handleSwitchBroker(ctx as unknown as UserContext),
+    );
+    this.bot.command("renew_token", (ctx) =>
+      onboarding.handleRenewToken(ctx as unknown as UserContext),
     );
 
     // Trading commands (multi-user)

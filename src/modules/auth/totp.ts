@@ -1,11 +1,18 @@
 import { createHmac } from "crypto";
 
-/** Generate a 6-digit TOTP code from a base32 secret. */
-export function generateTotpCode(secret: string): string {
+export interface GeneratedTotp {
+  code: string;
+  secondsRemaining: number;
+  timeStep: number;
+}
+
+/** Generate a 6-digit TOTP code along with its 30s window metadata. */
+export function generateTotpWithMeta(secret: string, nowMs = Date.now()): GeneratedTotp {
   const keyBytes = base32Decode(secret);
 
-  const epoch = Math.floor(Date.now() / 1000);
+  const epoch = Math.floor(nowMs / 1000);
   const timeStep = Math.floor(epoch / 30);
+  const secondsRemaining = 30 - (epoch % 30);
 
   const timeBuffer = Buffer.alloc(8);
   timeBuffer.writeUInt32BE(Math.floor(timeStep / 0x100000000), 0);
@@ -22,7 +29,16 @@ export function generateTotpCode(secret: string): string {
     ((hash[offset + 2] & 0xff) << 8) |
     (hash[offset + 3] & 0xff);
 
-  return String(code % 1_000_000).padStart(6, "0");
+  return {
+    code: String(code % 1_000_000).padStart(6, "0"),
+    secondsRemaining,
+    timeStep,
+  };
+}
+
+/** Generate a 6-digit TOTP code from a base32 secret. */
+export function generateTotpCode(secret: string): string {
+  return generateTotpWithMeta(secret).code;
 }
 
 function base32Decode(encoded: string): Buffer {

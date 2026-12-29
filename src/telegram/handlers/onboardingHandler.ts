@@ -16,6 +16,7 @@ import type { UserService } from "../../modules/user/userService";
 import type { UserRow } from "../../modules/user/userRepository";
 import type { CredentialVault, BrokerCredentials } from "../../modules/auth/credentialVault";
 import { BrokerRegistry } from "../../modules/broker/brokerRegistry";
+import { generateTotpWithMeta } from "../../modules/auth/totp";
 import { logWarn } from "../../services/logger";
 import { OnboardingSessionStore, type OnboardingSession } from "../onboardingSession";
 import {
@@ -26,6 +27,7 @@ import {
   buildConnectionErrorScreen,
   buildDhanClientIdPrompt,
   buildDhanPinPrompt,
+  buildDhanPortalTotpVerifyScreen,
   buildDhanTotpPrompt,
   buildGrowwApiKeyPrompt,
   buildGrowwTotpPrompt,
@@ -179,6 +181,88 @@ export class OnboardingHandler {
       return;
     }
 
+    if (data === CALLBACKS.ONB_BACK_DHAN_TOTP) {
+      await this.safeAnswer(ctx);
+      const session = await this.sessions.get(chatId);
+      if (!session) {
+        await this.editOrSendScreen(ctx, buildBrokerPickerMenu({ canGoBack: true }));
+        return;
+      }
+      session.step = "awaiting_dhan_totp";
+      session.lastError = undefined;
+      session.lastTotpTimeStep = undefined;
+      await this.sessions.set(chatId, session);
+      await this.editOrSendScreen(ctx, buildDhanTotpPrompt());
+      return;
+    }
+
+    if (data === CALLBACKS.ONB_REGEN_TOTP) {
+      const session = await this.sessions.get(chatId);
+      if (!session) {
+        await this.safeAnswer(
+          ctx,
+          "Setup session expired (5 min limit). Please start again.",
+          true,
+        );
+        await this.editOrSendScreen(ctx, buildBrokerPickerMenu({ canGoBack: true }));
+        return;
+      }
+      const user = ctx.state.user ?? (await this.userService.findById(session.userId));
+      if (!user) return;
+      const creds = await this.sessions.decryptDraftCredentials(user.id, session);
+      if (!creds.totpSecret) {
+        await this.safeAnswer(ctx);
+        session.step = "awaiting_dhan_totp";
+        await this.sessions.set(chatId, session);
+        await this.editOrSendScreen(ctx, buildDhanTotpPrompt("Please re-enter your TOTP secret."));
+        return;
+      }
+
+      const meta = generateTotpWithMeta(creds.totpSecret);
+      const sameWindow =
+        session.step === "awaiting_portal_confirm" && session.lastTotpTimeStep === meta.timeStep;
+      session.step = "awaiting_portal_confirm";
+      session.lastTotpTimeStep = meta.timeStep;
+      session.lastError = undefined;
+      await this.sessions.set(chatId, session);
+
+      if (sameWindow) {
+        await this.safeAnswer(
+          ctx,
+          `Code still valid for ${meta.secondsRemaining}s — tap again after it rotates.`,
+        );
+      } else {
+        await this.safeAnswer(ctx, "Fresh code generated.");
+      }
+      await this.editOrSendScreen(
+        ctx,
+        buildDhanPortalTotpVerifyScreen({
+          code: meta.code,
+          secondsRemaining: meta.secondsRemaining,
+        }),
+      );
+      return;
+    }
+
+    if (data === CALLBACKS.ONB_CONFIRM_TOTP) {
+      const session = await this.sessions.get(chatId);
+      if (!session) {
+        await this.safeAnswer(
+          ctx,
+          "Setup session expired (5 min limit). Please start again.",
+          true,
+        );
+        await this.editOrSendScreen(ctx, buildBrokerPickerMenu({ canGoBack: true }));
+        return;
+      }
+      await this.safeAnswer(ctx, "Verifying with Dhan…");
+      const user = ctx.state.user ?? (await this.userService.findById(session.userId));
+      if (!user) return;
+      const creds = await this.sessions.decryptDraftCredentials(user.id, session);
+      await this.verifyAndActivate(ctx, chatId, user, session, creds);
+      return;
+    }
+
     if (data === CALLBACKS.ONB_BACK_GROWW_KEY) {
       await this.safeAnswer(ctx);
       const session = await this.sessions.get(chatId);
@@ -194,12 +278,17 @@ export class OnboardingHandler {
     }
 
     if (data === CALLBACKS.ONB_RETRY_VERIFY) {
-      await this.safeAnswer(ctx, "Retrying verification…");
       const session = await this.sessions.get(chatId);
       if (!session) {
+        await this.safeAnswer(
+          ctx,
+          "Setup session expired (5 min limit). Please start again.",
+          true,
+        );
         await this.editOrSendScreen(ctx, buildBrokerPickerMenu({ canGoBack: true }));
         return;
       }
+      await this.safeAnswer(ctx, "Retrying verification…");
       const user = ctx.state.user ?? (await this.userService.findById(session.userId));
       if (!user) return;
       const creds = await this.sessions.decryptDraftCredentials(user.id, session);
@@ -230,6 +319,14 @@ export class OnboardingHandler {
       const user = ctx.state.user;
       if (!user) return;
       await this.handleCheckConnection(ctx, user);
+      return;
+    }
+
+    if (data === CALLBACKS.BROKER_RENEW_TOKEN) {
+      await this.safeAnswer(ctx, "Generating new access token…");
+      const user = ctx.state.user;
+      if (!user) return;
+      await this.renewAndStoreToken(ctx, user, true);
       return;
     }
 
@@ -368,8 +465,7 @@ export class OnboardingHandler {
         const nextSession = await this.sessions.mergeDraftCredentials(user.id, session, {
           totpSecret: secret,
         });
-        const creds = await this.sessions.decryptDraftCredentials(user.id, nextSession);
-        await this.verifyAndActivate(ctx, chatId, user, nextSession, creds);
+        await this.showDhanPortalTotpStep(ctx, chatId, nextSession, secret);
         return true;
       }
 
@@ -543,7 +639,7 @@ export class OnboardingHandler {
 
     const session: OnboardingSession = {
       broker,
-      step: "verifying",
+      step: broker === "dhan" ? "awaiting_portal_confirm" : "verifying",
       userId: user.id,
       clientId:
         broker === "dhan"
@@ -552,6 +648,12 @@ export class OnboardingHandler {
       isReconnect: user.status === "ACTIVE",
     };
     const draftSession = await this.sessions.mergeDraftCredentials(user.id, session, creds);
+
+    if (broker === "dhan") {
+      await this.showDhanPortalTotpStep(ctx, chatId, draftSession, totpSecret);
+      return;
+    }
+
     await this.sessions.set(chatId, draftSession);
     await this.verifyAndActivate(ctx, chatId, user, draftSession, creds);
   }
@@ -614,6 +716,28 @@ export class OnboardingHandler {
     await this.sessions.set(chatId, session);
   }
 
+  private async showDhanPortalTotpStep(
+    ctx: UserContext,
+    chatId: string,
+    session: OnboardingSession,
+    totpSecret: string,
+  ): Promise<void> {
+    const meta = generateTotpWithMeta(totpSecret);
+    session.step = "awaiting_portal_confirm";
+    session.lastTotpTimeStep = meta.timeStep;
+    session.lastError = undefined;
+    await this.sessions.set(chatId, session);
+    await this.updatePrompt(
+      ctx,
+      chatId,
+      session,
+      buildDhanPortalTotpVerifyScreen({
+        code: meta.code,
+        secondsRemaining: meta.secondsRemaining,
+      }),
+    );
+  }
+
   private async verifyAndActivate(
     ctx: UserContext,
     chatId: string,
@@ -649,8 +773,10 @@ export class OnboardingHandler {
         throw new Error(ensureResult.hint || "Credentials could not be verified.");
       }
 
-      const valid = await brokerSession.validateSession(ensureResult.token);
-      if (!valid) {
+      const verification = brokerSession.verifySession
+        ? await brokerSession.verifySession(ensureResult.token)
+        : { valid: await brokerSession.validateSession(ensureResult.token) };
+      if (!verification.valid) {
         throw new Error("Invalid credentials or unauthorized session.");
       }
 
@@ -658,7 +784,7 @@ export class OnboardingHandler {
       if (session.broker === "dhan" && session.clientId) {
         await this.userService.setDhanClientId(user.id, session.clientId);
       } else {
-        await this.userService.setBroker(user.id, session.broker, null);
+        await this.userService.setBroker(user.id, session.broker, verification.accountId ?? null);
       }
       await this.userService.setBrokerCredentials(user.id, creds);
       await this.userService.markOnboarded(user.id);
@@ -720,6 +846,66 @@ export class OnboardingHandler {
     );
   }
 
+  async handleRenewToken(ctx: UserContext): Promise<void> {
+    const user = ctx.state.user;
+    if (!user) {
+      await this.sendScreen(ctx, buildWelcomeMenu());
+      return;
+    }
+    await this.renewAndStoreToken(ctx, user, false);
+  }
+
+  private async renewAndStoreToken(ctx: UserContext, user: UserRow, edit: boolean): Promise<void> {
+    const broker = BrokerRegistry.resolveBrokerCode(user);
+    const brokerName = escapeHtml(formatBrokerName(broker));
+
+    let note: string;
+    if (!this.redis) {
+      note = "⚠️ Token storage is temporarily unavailable. Please try again shortly.";
+    } else {
+      try {
+        const brokerSession = BrokerRegistry.sessionFor(user, this.vault);
+        const result = await brokerSession.ensureSession(user);
+        if (result.status !== "ready") {
+          note = `⚠️ ${escapeHtml(result.hint)}`;
+        } else {
+          const ttl = tokenTtlSeconds(result.expiresAt);
+          await this.redis.set(`token:${user.id}`, result.token, "EX", ttl);
+          if (!user.broker_account_id && brokerSession.verifySession) {
+            const verification = await brokerSession.verifySession(result.token);
+            if (verification.valid && verification.accountId) {
+              await this.userService.setBroker(user.id, broker, verification.accountId);
+              user.broker_account_id = verification.accountId;
+            }
+          }
+          const hoursLeft = Math.max(1, Math.round(ttl / 3600));
+          note = `✅ Fresh ${brokerName} access token generated and saved (~${hoursLeft}h).`;
+        }
+      } catch (err: any) {
+        logWarn(`Manual token renewal failed for user ${user.id} (${broker}): ${err?.message}`);
+        note = `❌ Could not generate ${brokerName} token: ${escapeHtml(friendlyErrorMessage(err))}`;
+      }
+    }
+
+    const latestToken = this.redis ? await this.redis.get(`token:${user.id}`) : null;
+    const ttl = latestToken && this.redis ? await this.redis.ttl(`token:${user.id}`) : 0;
+
+    const details = buildBrokerDetailsScreen({
+      broker,
+      accountId: user.broker_account_id ?? user.dhan_client_id,
+      tokenValid: Boolean(latestToken),
+      tokenHoursLeft: latestToken && ttl > 0 ? Math.max(1, Math.round(ttl / 3600)) : undefined,
+      autoRenew: Boolean(user.dhan_credentials_enc),
+    });
+    details.text = `${details.text}\n\n${note}`;
+
+    if (edit) {
+      await this.editOrSendScreen(ctx, details);
+    } else {
+      await this.sendScreen(ctx, details);
+    }
+  }
+
   private async handleCheckConnection(ctx: UserContext, user: UserRow): Promise<void> {
     const broker = BrokerRegistry.resolveBrokerCode(user);
     const brokerName = escapeHtml(formatBrokerName(broker));
@@ -745,9 +931,14 @@ export class OnboardingHandler {
     } else {
       try {
         const brokerSession = BrokerRegistry.sessionFor(user, this.vault);
-        const ok = await brokerSession.validateSession(token);
-        if (!ok && this.redis) {
+        const verification = brokerSession.verifySession
+          ? await brokerSession.verifySession(token)
+          : { valid: await brokerSession.validateSession(token) };
+        if (!verification.valid && this.redis) {
           await this.redis.del(`token:${user.id}`);
+        } else if (verification.valid && verification.accountId && !user.broker_account_id) {
+          await this.userService.setBroker(user.id, broker, verification.accountId);
+          user.broker_account_id = verification.accountId;
         }
       } catch {
         // Ignore transient network errors during manual check

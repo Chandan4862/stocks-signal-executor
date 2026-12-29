@@ -1,7 +1,7 @@
 import axios from "axios";
 import type { CredentialVault } from "../auth/credentialVault";
 import { generateTotpCode } from "../auth/totp";
-import type { BrokerSession, SessionEnsureResult } from "./brokerPort";
+import type { BrokerSession, SessionEnsureResult, SessionVerifyResult } from "./brokerPort";
 import { loggedApiCall } from "./brokerResponseLogger";
 
 export class GrowwBrokerSession implements BrokerSession {
@@ -67,10 +67,10 @@ export class GrowwBrokerSession implements BrokerSession {
     };
   }
 
-  async validateSession(token: string): Promise<boolean> {
+  async verifySession(token: string): Promise<SessionVerifyResult> {
     try {
       const baseURL = process.env.GROWW_API_BASE_URL || "https://api.groww.in";
-      await loggedApiCall("groww", "GET", "/v1/user/detail", () =>
+      const { data } = await loggedApiCall("groww", "GET", "/v1/user/detail", () =>
         axios.get(`${baseURL}/v1/user/detail`, {
           headers: {
             Authorization: `Bearer ${token}`,
@@ -80,9 +80,17 @@ export class GrowwBrokerSession implements BrokerSession {
           timeout: 10_000,
         }),
       );
-      return true;
+      const payload = data?.payload ?? data;
+      const rawAccountId = payload?.ucc || payload?.vendor_user_id;
+      const accountId =
+        typeof rawAccountId === "string" && rawAccountId.trim() ? rawAccountId.trim() : undefined;
+      return { valid: true, accountId };
     } catch {
-      return false;
+      return { valid: false };
     }
+  }
+
+  async validateSession(token: string): Promise<boolean> {
+    return (await this.verifySession(token)).valid;
   }
 }

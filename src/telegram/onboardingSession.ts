@@ -15,6 +15,7 @@ export type OnboardingStep =
   | "awaiting_dhan_client_id"
   | "awaiting_dhan_pin"
   | "awaiting_dhan_totp"
+  | "awaiting_portal_confirm"
   | "awaiting_groww_api_key"
   | "awaiting_groww_totp"
   | "verifying"
@@ -33,6 +34,8 @@ export interface OnboardingSession {
   promptMessageId?: number;
   /** True if the user entered the wizard from an ACTIVE account (reconnect/update) */
   isReconnect?: boolean;
+  /** Last TOTP 30s time step displayed on the Dhan portal confirmation screen */
+  lastTotpTimeStep?: number;
   /** Last friendly error shown on retry screen */
   lastError?: string;
 }

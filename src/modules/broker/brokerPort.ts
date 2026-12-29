@@ -85,6 +85,11 @@ export type SessionEnsureResult =
   | { status: "ready"; token: string; expiresAt?: Date }
   | { status: "user_action_required"; action: string; hint: string };
 
+export interface SessionVerifyResult {
+  valid: boolean;
+  accountId?: string;
+}
+
 export interface BrokerSession {
   readonly broker: BrokerCode;
   readonly sessionMode: SessionMode;
@@ -97,6 +102,7 @@ export interface BrokerSession {
     dhan_credentials_iv?: Buffer | null;
   }): Promise<SessionEnsureResult>;
   validateSession(token: string): Promise<boolean>;
+  verifySession?(token: string): Promise<SessionVerifyResult>;
   renewSession?(
     token: string,
     user: { id: number; dhan_client_id?: string | null },
