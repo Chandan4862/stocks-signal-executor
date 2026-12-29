@@ -7,7 +7,10 @@ vi.mock("axios", () => {
     default: {
       create: () => ({
         request: requestMock,
-        interceptors: { request: { use: () => undefined } },
+        interceptors: {
+          request: { use: () => undefined },
+          response: { use: () => undefined },
+        },
       }),
     },
     AxiosError: class AxiosError extends Error {},

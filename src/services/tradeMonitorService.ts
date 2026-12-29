@@ -23,6 +23,7 @@ import { StateStore } from "./stateStore";
 import { AuditLogService } from "./auditLogService";
 import { LifecycleEvents, TradeState } from "../enums/trade";
 import { TradeHelpers } from "./tradeHelpers";
+import { formatEntryCancelled } from "../telegram/ui/messageFormatter";
 
 export class TradeMonitorService {
   constructor(private cfg: AppConfig) {}
@@ -211,8 +212,6 @@ export class TradeMonitorService {
       reason,
     });
 
-    await audit.notify(
-      `⛔ Entry CANCELLED\n` + `Symbol: ${tradeRow.symbol}\n` + `Reason: ${reason}`,
-    );
+    await audit.notify(formatEntryCancelled({ symbol: tradeRow.symbol, reason }), "HTML");
   }
 }

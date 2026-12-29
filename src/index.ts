@@ -60,7 +60,7 @@ async function main() {
   });
   const onboardingHandler = new OnboardingHandler(userService, vault, redis);
   const tradingHandler = new TradingHandler(userRepo, redis, queues, config, store.pool, vault);
-  const configHandler = new ConfigHandler(store.pool);
+  const configHandler = new ConfigHandler(store.pool, redis);
   const ipHandler = new IpHandler(
     store.pool,
     redis,

@@ -130,8 +130,8 @@ export class AuditLogService {
    * Uses 'user' channel → NotificationWorker resolves the user's
    * personal telegram_chat_id from the database.
    */
-  async notify(text: string): Promise<void> {
-    await this.enqueue("trade-alert", "user", text);
+  async notify(text: string, parseMode?: "MarkdownV2" | "HTML"): Promise<void> {
+    await this.enqueue("trade-alert", "user", text, parseMode);
   }
 
   /**

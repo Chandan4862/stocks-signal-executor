@@ -17,6 +17,7 @@ import type { OnboardingHandler } from "../telegram/handlers/onboardingHandler";
 import type { TradingHandler } from "../telegram/handlers/tradingHandler";
 import type { ConfigHandler } from "../telegram/handlers/configHandler";
 import type { IpHandler } from "../telegram/handlers/ipHandler";
+import { CALLBACKS } from "../telegram/ui/menus";
 
 export class TelegramService {
   private bot: Telegraf;
@@ -72,6 +73,16 @@ export class TelegramService {
       try {
         // Race bot.launch() against a timeout to prevent silent hangs
         // (e.g. 409 Conflict when a previous polling session is still active)
+        this.bot.telegram
+          .setMyCommands([
+            { command: "start", description: "Open main menu" },
+            { command: "status", description: "View account status" },
+            { command: "enable", description: "Enable auto-trading" },
+            { command: "disable", description: "Pause auto-trading" },
+            { command: "config", description: "View or update settings" },
+            { command: "ip_status", description: "Check IP whitelist status" },
+          ])
+          .catch((err) => this.logWarn("setMyCommands", "Failed to register bot menu", err));
         (this.bot.launch({ dropPendingUpdates: true }),
           this.logInfo("launch", "Bot launched (polling)"));
       } catch (err: any) {
@@ -159,10 +170,10 @@ export class TelegramService {
     // User resolver middleware — attaches user to ctx.state for all subsequent handlers
     this.bot.use(userResolver.middleware() as any);
 
-    // /start — contextual welcome (shows setup instructions or command menu)
+    // /start — contextual interactive menu
     this.bot.start((ctx) => onboarding.handleStart(ctx as unknown as UserContext));
 
-    // Onboarding commands
+    // Onboarding commands (backward-compatible aliases)
     this.bot.command("register", (ctx) => onboarding.handleRegister(ctx as unknown as UserContext));
     this.bot.command("setup_broker", (ctx) =>
       onboarding.handleSetupBroker(ctx as unknown as UserContext),
@@ -200,6 +211,43 @@ export class TelegramService {
         ip.handleIpWhitelistAll(ctx as unknown as UserContext),
       );
     }
+
+    // Inline keyboard callback routers
+    this.bot.action(/^(menu|onb|brk):/, (ctx) => {
+      const data = (ctx.callbackQuery as any)?.data ?? "";
+      return onboarding.handleCallback(ctx as unknown as UserContext, data);
+    });
+    this.bot.action(/^trd:/, (ctx) => {
+      const data = (ctx.callbackQuery as any)?.data ?? "";
+      return trading.handleCallback(ctx as unknown as UserContext, data);
+    });
+    this.bot.action(/^act:/, (ctx) => {
+      const data = (ctx.callbackQuery as any)?.data ?? "";
+      return trading.handleActionCallback(ctx as unknown as UserContext, data);
+    });
+    this.bot.action(/^cfg:/, (ctx) => {
+      const data = (ctx.callbackQuery as any)?.data ?? "";
+      return config.handleCallback(ctx as unknown as UserContext, data);
+    });
+    if (ip) {
+      this.bot.action(CALLBACKS.IP_STATUS, (ctx) =>
+        ip.handleIpStatus(ctx as unknown as UserContext, true),
+      );
+      this.bot.action(CALLBACKS.IP_SYNC, (ctx) =>
+        ip.handleIpSync(ctx as unknown as UserContext, true),
+      );
+      this.bot.action(CALLBACKS.IP_GUIDE, (ctx) =>
+        ip.handleIpGuide(ctx as unknown as UserContext, true),
+      );
+    }
+
+    // Multi-step onboarding & config text input (runs only when not matched by commands above)
+    this.bot.on("text", async (ctx, next) => {
+      const userCtx = ctx as unknown as UserContext;
+      if (await onboarding.handleTextInput(userCtx)) return;
+      if (await config.handleTextInput(userCtx)) return;
+      return next();
+    });
   }
 
   /* ------------------------------------------------------------------ */

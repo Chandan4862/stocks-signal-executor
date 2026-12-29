@@ -17,6 +17,7 @@ import { AuditLogService } from "./auditLogService";
 import { InstrumentLookupService } from "./instrumentLookupService";
 import { ConfigService } from "./configService";
 import { InstrumentType, LifecycleEvents, TradeState } from "../enums/trade";
+import { formatBuyOrderFailed, formatBuyOrderPlaced } from "../telegram/ui/messageFormatter";
 
 export class TradeEntryService {
   constructor(private cfg: AppConfig) {}
@@ -116,9 +117,11 @@ export class TradeEntryService {
             : { id: at.id, error: String(err?.message || err) };
         await audit.critical(LifecycleEvents.ERROR_OCCURRED, payload);
         await audit.notify(
-          `❌ Entry failed\n` +
-            `Symbol: ${String(at.sc_symbol || "").toUpperCase() || "unknown"}\n` +
-            `Error: ${err?.message ?? String(err)}`,
+          formatBuyOrderFailed({
+            symbol: String(at.sc_symbol || "").toUpperCase() || "unknown",
+            error: err?.message ?? String(err),
+          }),
+          "HTML",
         );
         await audit.notifyOps(
           `❌ Entry failed\n` +
@@ -420,11 +423,15 @@ export class TradeEntryService {
     });
 
     await audit.notify(
-      `📥 AWAITING ENTRY — Buy Order Placed\n` +
-        `Symbol: ${v.symbol}\n` +
-        `Qty: ${v.quantity} @ ₹${v.entryPrice}\n` +
-        `Target: ₹${v.target ?? "—"} | SL: ₹${v.slTrigger}\n` +
-        `Order: ${buyRes.orderId} (${buyRes.orderStatus})`,
+      formatBuyOrderPlaced({
+        symbol: v.symbol,
+        quantity: v.quantity,
+        price: v.entryPrice,
+        target: v.target,
+        stopLoss: v.slTrigger,
+        rationale: reco?.rationale,
+      }),
+      "HTML",
     );
   }
 

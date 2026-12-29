@@ -25,6 +25,7 @@ import axios from "axios";
 import { AuditLogService } from "./auditLogService";
 import { LifecycleEvents } from "../enums/trade";
 import { logError } from "./logger";
+import { loggedApiCall } from "../modules/broker/brokerResponseLogger";
 
 // ─── Types ─────────────────────────────────────────────────────────
 
@@ -112,14 +113,16 @@ export class IpWhitelistService {
   /* ---------------------------------------------------------------- */
 
   async getIpStatus(dhanToken: string, baseUrl: string): Promise<DhanIpResponse> {
-    const { data } = await axios.get<DhanIpResponse>(`${baseUrl}/ip/getIP`, {
-      headers: {
-        Accept: "application/json",
-        "Content-Type": "application/json",
-        "access-token": dhanToken,
-      },
-      timeout: 10_000,
-    });
+    const { data } = await loggedApiCall("dhan", "GET", "/ip/getIP", () =>
+      axios.get<DhanIpResponse>(`${baseUrl}/ip/getIP`, {
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          "access-token": dhanToken,
+        },
+        timeout: 10_000,
+      }),
+    );
     return data;
   }
 
@@ -130,17 +133,19 @@ export class IpWhitelistService {
     ip: string,
     slot: "PRIMARY" | "SECONDARY",
   ): Promise<DhanSetIpResponse> {
-    const { data } = await axios.post<DhanSetIpResponse>(
-      `${baseUrl}/ip/setIP`,
-      { dhanClientId, ip, ipFlag: slot },
-      {
-        headers: {
-          Accept: "application/json",
-          "Content-Type": "application/json",
-          "access-token": dhanToken,
+    const { data } = await loggedApiCall("dhan", "POST", "/ip/setIP", () =>
+      axios.post<DhanSetIpResponse>(
+        `${baseUrl}/ip/setIP`,
+        { dhanClientId, ip, ipFlag: slot },
+        {
+          headers: {
+            Accept: "application/json",
+            "Content-Type": "application/json",
+            "access-token": dhanToken,
+          },
+          timeout: 10_000,
         },
-        timeout: 10_000,
-      },
+      ),
     );
     return data;
   }

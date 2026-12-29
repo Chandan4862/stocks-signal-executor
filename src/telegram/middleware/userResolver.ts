@@ -10,7 +10,9 @@
 
 import type { Context, MiddlewareFn } from "telegraf";
 import type { UserRepository, UserRow } from "../../modules/user/userRepository";
-import { runWithLogContext } from "../../services/logger";
+import { logInfo, runWithLogContext } from "../../services/logger";
+import { buildGetStartedMarkup } from "../ui/menus";
+import { escapeHtml } from "../ui/messageFormatter";
 
 /** Extend Telegraf context with user state */
 export interface UserContext extends Context {
@@ -21,6 +23,9 @@ export interface UserContext extends Context {
 
 /** Commands that don't require an existing user */
 const PUBLIC_COMMANDS = ["/start", "/register"];
+
+/** Callback prefixes allowed before a user row exists */
+const PUBLIC_CALLBACK_PREFIXES = ["onb:", "menu:"];
 
 /** Commands allowed in the Ops Group */
 const OPS_COMMANDS = ["/ip_whitelist_all"];
@@ -46,7 +51,9 @@ export class UserResolverMiddleware {
       }
 
       const messageText = (ctx.message as any)?.text ?? "";
-      const command = messageText.split(" ")[0]?.toLowerCase();
+      const rawCommand = messageText.split(/\s+/)[0]?.toLowerCase() ?? "";
+      const command = rawCommand.startsWith("/") ? rawCommand.split("@")[0] : "";
+      const callbackData = (ctx.callbackQuery as any)?.data ?? "";
       const fromId = ctx.from?.id != null ? String(ctx.from.id) : "";
 
       ctx.state = ctx.state || {};
@@ -75,11 +82,29 @@ export class UserResolverMiddleware {
       ctx.state.user = user;
 
       return runWithLogContext({ userId: user?.id }, async () => {
-        if (!user && !PUBLIC_COMMANDS.includes(command)) {
-          await ctx.reply(
-            "👋 Welcome! You're not registered yet.\n" +
-              "Send /start to begin setting up your trading account.",
-          );
+        const isPublicCommand = Boolean(command && PUBLIC_COMMANDS.includes(command));
+        const isPublicCallback = Boolean(
+          callbackData && PUBLIC_CALLBACK_PREFIXES.some((p) => callbackData.startsWith(p)),
+        );
+
+        if (!user && !isPublicCommand && !isPublicCallback) {
+          const fullName = [ctx.from?.first_name, ctx.from?.last_name].filter(Boolean).join(" ");
+          const greetingName = ctx.from?.first_name || ctx.from?.username || "";
+          logInfo("UNREGISTERED_USER_ACCESS", {
+            chatId,
+            fromId: fromId || undefined,
+            username: ctx.from?.username,
+            name: fullName || undefined,
+            command: command || undefined,
+            callbackData: callbackData || undefined,
+          });
+          const greeting = greetingName
+            ? `👋 <b>Welcome, ${escapeHtml(greetingName)}!</b>`
+            : "👋 <b>Welcome!</b>";
+          await ctx.reply(`${greeting}\n\nYou're not set up yet. Tap below to get started.`, {
+            parse_mode: "HTML",
+            reply_markup: buildGetStartedMarkup(),
+          });
           return;
         }
 

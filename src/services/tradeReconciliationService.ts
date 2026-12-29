@@ -27,6 +27,13 @@ import { AuditLogService } from "./auditLogService";
 import { LifecycleEvents, TradeState } from "../enums/trade";
 import { TradeHelpers } from "./tradeHelpers";
 import type { ClosedTrade } from "../models/closedTrade";
+import {
+  formatEntryRejected,
+  formatExitOrderRetrying,
+  formatPendingOrderCancelled,
+  formatPositionClosedExternally,
+  formatStaleEntryClosed,
+} from "../telegram/ui/messageFormatter";
 
 export class TradeReconciliationService {
   constructor(private cfg: AppConfig) {}
@@ -149,12 +156,7 @@ export class TradeReconciliationService {
               reason,
             });
 
-            await audit.notify(
-              `⛔ Entry ${childOrder.orderStatus}\n` +
-                `Symbol: ${tradeRow.symbol}\n` +
-                `Reason: ${reason}\n` +
-                `Order was ${childOrder.orderStatus}`,
-            );
+            await audit.notify(formatEntryRejected({ symbol: tradeRow.symbol, reason }), "HTML");
           } else if (
             !foreverOrder ||
             normalizeOrderStatus(foreverOrder.orderStatus) !== "PENDING"
@@ -179,10 +181,8 @@ export class TradeReconciliationService {
             });
 
             await audit.notify(
-              `⛔ Stale Entry Cancelled\n` +
-                `Symbol: ${tradeRow.symbol}\n` +
-                `No holding, ${childInfo}, forever order ${foreverOrder ? foreverOrder.orderStatus : "not found"}.\n` +
-                `Likely rejected/expired while server was down.`,
+              formatStaleEntryClosed({ symbol: tradeRow.symbol, broker: broker.broker }),
+              "HTML",
             );
           }
           // else: forever order still PENDING → still waiting for trigger
@@ -219,10 +219,8 @@ export class TradeReconciliationService {
           });
 
           await audit.notify(
-            `⚠️ Position Reconciled\n` +
-              `Symbol: ${tradeRow.symbol}\n` +
-              `Was ENTERED locally but no broker holding found.\n` +
-              `Marked CLOSED (likely manual exit from the broker app).`,
+            formatPositionClosedExternally({ symbol: tradeRow.symbol, broker: broker.broker }),
+            "HTML",
           );
         } else if (tradeRow.sell_order_id) {
           // Path D: Holding exists but sell_order_id is set (stale sell attempt)
@@ -242,12 +240,12 @@ export class TradeReconciliationService {
           });
 
           await audit.notify(
-            `🚨 Stale Sell Cleared\n` +
-              `Symbol: ${tradeRow.symbol}\n` +
-              `Qty: ${tradeRow.quantity}\n` +
-              `Previous sell attempt (${tradeRow.sell_order_id}) failed but holding still present.\n` +
-              `sell_order_id cleared — will retry on next monitor tick.\n` +
-              `If urgent, please exit manually from Dhan app.`,
+            formatExitOrderRetrying({
+              symbol: tradeRow.symbol,
+              quantity: tradeRow.quantity,
+              broker: broker.broker,
+            }),
+            "HTML",
           );
         }
       }
@@ -322,11 +320,7 @@ export class TradeReconciliationService {
         message: "Trade closed by analyst before entry executed. Cancelled pending Forever order.",
       });
 
-      await audit.notify(
-        `🔄 Trade Closed (Pre-Entry)\n` +
-          `Symbol: ${tradeRow.symbol}\n` +
-          `Analyst closed before entry triggered. Pending order cancelled.`,
-      );
+      await audit.notify(formatPendingOrderCancelled({ symbol: tradeRow.symbol }), "HTML");
     } catch (err: any) {
       await audit.error(LifecycleEvents.ERROR_OCCURRED, {
         id: tradeRow.id,

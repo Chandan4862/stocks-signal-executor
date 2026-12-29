@@ -1,11 +1,12 @@
 /*
-  TradingHandler: Telegram command handlers for trade operations.
+  TradingHandler: Telegram command & menu handlers for trade operations.
 
   Per-user commands (each user triggers jobs for themselves only):
     /enable, /disable, /status
     /trade, /monitor, /reconcile, /closedtrades
 */
 
+import { Markup } from "telegraf";
 import type { Queue } from "bullmq";
 import type { Pool } from "pg";
 import type { UserContext } from "../middleware/userResolver";
@@ -23,6 +24,18 @@ import { BrokerRegistry } from "../../modules/broker/brokerRegistry";
 import { mintAndStoreSessionToken } from "../../modules/broker/sessionToken";
 import { logInfo, logWarn, runWithLogContext } from "../../services/logger";
 import type { CredentialVault } from "../../modules/auth/credentialVault";
+import {
+  CALLBACKS,
+  buildBackToMenuMarkup,
+  buildGetStartedMarkup,
+  buildQuickActionsMenu,
+} from "../ui/menus";
+import {
+  escapeHtml,
+  formatBrokerName,
+  formatInr,
+  friendlyErrorMessage,
+} from "../ui/messageFormatter";
 
 export class TradingHandler {
   constructor(
@@ -34,27 +47,97 @@ export class TradingHandler {
     private vault?: CredentialVault,
   ) {}
 
+  /* ------------------------------------------------------------------ */
+  /*  Inline button callback routers                                     */
+  /* ------------------------------------------------------------------ */
+
+  async handleCallback(ctx: UserContext, data: string): Promise<void> {
+    if (data === CALLBACKS.TRADE_ENABLE) {
+      await this.safeAnswer(ctx);
+      await this.handleEnable(ctx, true);
+      return;
+    }
+    if (data === CALLBACKS.TRADE_DISABLE) {
+      await this.safeAnswer(ctx);
+      await this.handleDisable(ctx, true);
+      return;
+    }
+    if (data === CALLBACKS.TRADE_STATUS) {
+      await this.safeAnswer(ctx);
+      await this.handleStatus(ctx, true);
+      return;
+    }
+    if (data === CALLBACKS.TRADE_ACTIONS) {
+      await this.safeAnswer(ctx);
+      const user = ctx.state.user;
+      if (!user) return;
+      const screen = buildQuickActionsMenu(user.broker);
+      await this.render(ctx, screen.text, screen.replyMarkup, true);
+    }
+  }
+
+  async handleActionCallback(ctx: UserContext, data: string): Promise<void> {
+    await this.safeAnswer(ctx);
+    if (data === CALLBACKS.ACT_SCAN) {
+      await this.handleManualTrade(ctx, true);
+      return;
+    }
+    if (data === CALLBACKS.ACT_MONITOR) {
+      await this.handleManualMonitor(ctx, true);
+      return;
+    }
+    if (data === CALLBACKS.ACT_RECONCILE) {
+      await this.handleManualReconcile(ctx, true);
+      return;
+    }
+    if (data === CALLBACKS.ACT_CLOSED) {
+      await this.handleManualClosedTrades(ctx, true);
+    }
+  }
+
+  /* ------------------------------------------------------------------ */
+  /*  Core trading controls                                              */
+  /* ------------------------------------------------------------------ */
+
   /** /enable — Start auto-trading */
-  async handleEnable(ctx: UserContext): Promise<void> {
+  async handleEnable(ctx: UserContext, edit = false): Promise<void> {
     const user = ctx.state.user;
     if (!user) return;
 
     if (user.status !== "ACTIVE") {
-      await ctx.reply("❌ Complete setup first. Send /register");
+      await this.render(
+        ctx,
+        "Finish setting up your broker first to enable trading.",
+        buildGetStartedMarkup(),
+        edit,
+      );
       return;
     }
 
     const ready = BrokerRegistry.isReady(user);
     if (!ready.ok) {
-      await ctx.reply(`❌ ${ready.reason}. Complete broker setup first.`);
+      await this.render(
+        ctx,
+        `❌ ${escapeHtml(ready.reason || "Broker setup incomplete")}. Please connect your broker first.`,
+        Markup.inlineKeyboard([
+          [Markup.button.callback("🔗 Setup Broker", CALLBACKS.ONB_PICK_BROKER)],
+          [Markup.button.callback("← Back to Menu", CALLBACKS.MAIN_MENU)],
+        ]).reply_markup,
+        edit,
+      );
       return;
     }
 
     let token = await this.redis.get(`token:${user.id}`);
     if (!token && !user.dhan_credentials_enc) {
-      await ctx.reply(
-        "❌ No valid token or TOTP configured.\n" +
-          "Send /setup_totp to enable auto-token generation.",
+      await this.render(
+        ctx,
+        "❌ Your broker connection needs to be updated before enabling trading.",
+        Markup.inlineKeyboard([
+          [Markup.button.callback("🔑 Update Creds", CALLBACKS.BROKER_RECONNECT)],
+          [Markup.button.callback("← Back to Menu", CALLBACKS.MAIN_MENU)],
+        ]).reply_markup,
+        edit,
       );
       return;
     }
@@ -69,18 +152,30 @@ export class TradingHandler {
     }
 
     await this.userRepo.setTradingEnabled(user.id, true);
+    user.trading_enabled = true;
 
     const brokerCode = BrokerRegistry.resolveBrokerCode(user);
+    const brokerName = escapeHtml(formatBrokerName(brokerCode));
+    const buttons = Markup.inlineKeyboard([
+      [
+        Markup.button.callback("📊 Status", CALLBACKS.TRADE_STATUS),
+        Markup.button.callback("⏸ Pause Trading", CALLBACKS.TRADE_DISABLE),
+      ],
+      [Markup.button.callback("← Back to Menu", CALLBACKS.MAIN_MENU)],
+    ]).reply_markup;
+
     if (brokerCode !== "dhan") {
-      await ctx.reply(
-        `🟢 Auto-trading ENABLED on ${brokerCode}.\n` +
-          `Whitelist this server's static IP on the ${brokerCode} API dashboard before the next order.\n` +
-          `You'll receive signals starting next market open (09:20 IST).`,
+      await this.render(
+        ctx,
+        `🟢 <b>Auto-Trading Enabled</b> (${brokerName})\n\n` +
+          `Make sure this server's static IP is whitelisted in ${brokerName} before the next order.\n` +
+          `Signals start at the next market open (09:20 IST).`,
+        buttons,
+        edit,
       );
       return;
     }
 
-    // Sync IP whitelist inline
     if (token && user.dhan_client_id) {
       try {
         const baseUrl = process.env.DHAN_API_BASE_URL
@@ -91,46 +186,75 @@ export class TradingHandler {
         const result = await ipService.syncUserIp(user.id, user.dhan_client_id, token, baseUrl);
 
         if (result.ordersAllowed) {
-          await ctx.reply(
-            `🟢 Auto-trading ENABLED.\n` +
-              `✅ IP whitelisted (${result.action === "IP_SET" ? `set on ${result.slot}` : "already matched"}).\n` +
-              `You'll receive signals starting next market open (09:20 IST).`,
+          await this.render(
+            ctx,
+            `🟢 <b>Auto-Trading Enabled</b> (${brokerName})\n\n` +
+              `✅ IP authorized · Next scan at 09:20 IST.`,
+            buttons,
+            edit,
           );
         } else {
-          await ctx.reply(
-            `🟢 Auto-trading ENABLED.\n` +
-              `⚠️ IP whitelist issue: ${result.error ?? "unknown"}\n` +
-              `Orders will be blocked until IP is resolved. Run /ip_status for details.`,
+          await this.render(
+            ctx,
+            `🟢 <b>Auto-Trading Enabled</b> (${brokerName})\n\n` +
+              `⚠️ IP whitelist needs attention: ${escapeHtml(friendlyErrorMessage(result.error))}\n` +
+              `Orders will pause until IP is resolved.`,
+            Markup.inlineKeyboard([
+              [
+                Markup.button.callback("📡 IP Status", CALLBACKS.IP_STATUS),
+                Markup.button.callback("⏸ Pause Trading", CALLBACKS.TRADE_DISABLE),
+              ],
+              [Markup.button.callback("← Back to Menu", CALLBACKS.MAIN_MENU)],
+            ]).reply_markup,
+            edit,
           );
         }
       } catch {
-        await ctx.reply(
-          `🟢 Auto-trading ENABLED.\n` +
-            `⚠️ Could not verify IP whitelist — will be checked before first order.`,
+        await this.render(
+          ctx,
+          `🟢 <b>Auto-Trading Enabled</b> (${brokerName})\n\n` +
+            `⚠️ Couldn't verify IP whitelist right now — we'll check again before placing any order.`,
+          buttons,
+          edit,
         );
       }
     } else {
-      await ctx.reply(
-        "🟢 Auto-trading ENABLED.\n" +
-          "You'll receive signals starting next market open (09:20 IST).",
+      await this.render(
+        ctx,
+        `🟢 <b>Auto-Trading Enabled</b> (${brokerName})\n\n` +
+          `Signals start at the next market open (09:20 IST).`,
+        buttons,
+        edit,
       );
     }
   }
 
   /** /disable — Pause auto-trading */
-  async handleDisable(ctx: UserContext): Promise<void> {
+  async handleDisable(ctx: UserContext, edit = false): Promise<void> {
     const user = ctx.state.user;
     if (!user) return;
 
     await this.userRepo.setTradingEnabled(user.id, false);
-    await ctx.reply(
-      "🔴 Auto-trading DISABLED.\n" +
-        "Existing positions remain open. No new trades will be placed.",
+    user.trading_enabled = false;
+
+    const brokerName = escapeHtml(formatBrokerName(user.broker || "dhan"));
+    await this.render(
+      ctx,
+      `🔴 <b>Auto-Trading Paused</b> (${brokerName})\n\n` +
+        `Existing positions remain open. No new orders will be placed.`,
+      Markup.inlineKeyboard([
+        [
+          Markup.button.callback("▶ Enable Trading", CALLBACKS.TRADE_ENABLE),
+          Markup.button.callback("📊 Status", CALLBACKS.TRADE_STATUS),
+        ],
+        [Markup.button.callback("← Back to Menu", CALLBACKS.MAIN_MENU)],
+      ]).reply_markup,
+      edit,
     );
   }
 
-  /** /status — Check token validity and trade counts */
-  async handleStatus(ctx: UserContext): Promise<void> {
+  /** /status — Check connection and trade counts */
+  async handleStatus(ctx: UserContext, edit = false): Promise<void> {
     const user = ctx.state.user;
     if (!user) return;
 
@@ -138,61 +262,89 @@ export class TradingHandler {
     const tokenTTL = token ? await this.redis.ttl(`token:${user.id}`) : 0;
     const activeTrades = await this.userRepo.countActiveTradesForUser(user.id);
     const capital = await this.userRepo.getDeployedCapitalForUser(user.id);
+    const brokerName = escapeHtml(formatBrokerName(user.broker || "dhan"));
 
-    const tokenStatus = token
-      ? `✅ Valid (expires in ${Math.round(tokenTTL / 3600)}h)`
-      : "❌ No token";
+    const connectionLine = token
+      ? user.dhan_credentials_enc
+        ? `✅ Connected (auto-renew · ${Math.max(1, Math.round(tokenTTL / 3600))}h left)`
+        : `✅ Connected (${Math.max(1, Math.round(tokenTTL / 3600))}h left)`
+      : user.dhan_credentials_enc
+        ? `⚠️ Reconnecting soon`
+        : `❌ Not connected`;
 
-    const totpStatus = user.dhan_credentials_enc
-      ? "✅ Configured (auto-renew)"
-      : "❌ Not configured";
+    const toggleBtn = user.trading_enabled
+      ? Markup.button.callback("⏸ Pause Trading", CALLBACKS.TRADE_DISABLE)
+      : Markup.button.callback("▶ Enable Trading", CALLBACKS.TRADE_ENABLE);
 
-    await ctx.reply(
-      `📊 Status\n\n` +
-        `Trading: ${user.trading_enabled ? "🟢 ENABLED" : "🔴 DISABLED"}\n` +
-        `Token: ${tokenStatus}\n` +
-        `TOTP: ${totpStatus}\n` +
-        `Active Trades: ${activeTrades}\n` +
-        `Deployed Capital: ₹${capital.toFixed(2)}\n` +
-        `Broker: ${user.broker || "dhan"}\n` +
-        `Account: ${user.broker_account_id ?? user.dhan_client_id ?? "Not set"}`,
+    await this.render(
+      ctx,
+      `<b>Account Status</b> (${brokerName})\n\n` +
+        `Trading: ${user.trading_enabled ? "🟢 Active" : "🔴 Paused"}\n` +
+        `Connection: ${connectionLine}\n` +
+        `Open Trades: ${activeTrades} · Deployed: ${formatInr(capital)}`,
+      Markup.inlineKeyboard([
+        [toggleBtn, Markup.button.callback("🔄 Refresh", CALLBACKS.TRADE_STATUS)],
+        [
+          Markup.button.callback("🔌 Broker", CALLBACKS.BROKER_INFO),
+          Markup.button.callback("⚙️ Settings", CALLBACKS.CONFIG_VIEW),
+        ],
+        [Markup.button.callback("← Back to Menu", CALLBACKS.MAIN_MENU)],
+      ]).reply_markup,
+      edit,
     );
   }
 
   /* ------------------------------------------------------------------ */
-  /*  Per-user manual trigger commands                                    */
+  /*  Per-user manual trigger commands                                   */
   /* ------------------------------------------------------------------ */
 
-  /** /trade — Fetch signals & enqueue trade execution jobs for THIS user */
-  async handleManualTrade(ctx: UserContext): Promise<void> {
+  /** /trade — Fetch signals & place orders for THIS user */
+  async handleManualTrade(ctx: UserContext, edit = false): Promise<void> {
     const user = ctx.state.user;
     if (!user || !user.trading_enabled) {
-      await ctx.reply("❌ Trading must be enabled first. Send /enable");
+      await this.render(
+        ctx,
+        "❌ Enable auto-trading first before scanning signals.",
+        Markup.inlineKeyboard([
+          [Markup.button.callback("▶ Enable Trading", CALLBACKS.TRADE_ENABLE)],
+          [Markup.button.callback("← Back to Menu", CALLBACKS.MAIN_MENU)],
+        ]).reply_markup,
+        edit,
+      );
       return;
     }
 
     const token = await this.redis.get(`token:${user.id}`);
     if (!token) {
-      await ctx.reply("❌ No valid token. Generate one first via /setup_totp");
+      await this.render(
+        ctx,
+        "❌ No active broker session. Reconnect your broker from /start.",
+        buildBackToMenuMarkup(),
+        edit,
+      );
       return;
     }
 
     const execQueue = this.queues.get(QUEUE_NAMES.TRADE_EXECUTION);
     if (!execQueue) {
-      await ctx.reply("❌ Trade execution queue not available.");
+      await this.render(
+        ctx,
+        "❌ Signal scanning is temporarily unavailable. Please try again shortly.",
+        buildBackToMenuMarkup(),
+        edit,
+      );
       return;
     }
 
-    await ctx.reply("🔄 Fetching signals and enqueuing trade jobs...");
+    await this.render(ctx, "🔄 Checking active signals…", buildBackToMenuMarkup(), edit);
 
     try {
-      // Fetch shared signals
       const tradeSync = new TradeSyncService(this.cfg);
       const actives = await tradeSync.fetchActiveTrades();
 
       if (!actives || actives.length === 0) {
         logInfo("APP_EVENT action=/trade message=no_active_signals");
-        await ctx.reply("ℹ️ No active signals found.");
+        await this.render(ctx, "ℹ️ No active signals right now.", buildBackToMenuMarkup(), edit);
         return;
       }
 
@@ -201,7 +353,6 @@ export class TradingHandler {
       logInfo(`APP_EVENT action=/trade message=started signals=${actives.length}`);
 
       for (const signal of actives) {
-        //Math.random().toString(36).substring(2, 10)
         const jobId = makeJobId([
           "exec",
           user.id,
@@ -230,33 +381,55 @@ export class TradingHandler {
       }
 
       logInfo(`APP_EVENT action=/trade enqueued=${enqueued} traceId=${traceId}`);
-      await ctx.reply(
-        `✅ Enqueued ${enqueued} trade execution job(s) for ${actives.length} signal(s).\n` +
-          `Worker will process shortly.`,
+      await this.render(
+        ctx,
+        `✅ Scanning ${enqueued} active signal(s). We'll notify you as orders are placed.`,
+        buildBackToMenuMarkup(),
+        edit,
       );
     } catch (err: any) {
       logWarn(`/trade failed: ${err?.message ?? "unknown"}`);
-      await ctx.reply(`❌ Trade scan error: ${err?.message ?? "unknown"}`);
+      await this.render(
+        ctx,
+        `❌ Couldn't scan signals right now. ${escapeHtml(friendlyErrorMessage(err?.message))}`,
+        buildBackToMenuMarkup(),
+        edit,
+      );
     }
   }
 
-  /** /monitor — Enqueue pending + entered monitor jobs for THIS user */
-  async handleManualMonitor(ctx: UserContext): Promise<void> {
+  /** /monitor — Check open and pending orders for THIS user */
+  async handleManualMonitor(ctx: UserContext, edit = false): Promise<void> {
     const user = ctx.state.user;
     if (!user || !user.trading_enabled) {
-      await ctx.reply("❌ Trading must be enabled. Send /enable");
+      await this.render(
+        ctx,
+        "❌ Enable auto-trading first before checking orders.",
+        buildBackToMenuMarkup(),
+        edit,
+      );
       return;
     }
 
     const token = await this.redis.get(`token:${user.id}`);
     if (!token) {
-      await ctx.reply("❌ No valid token.");
+      await this.render(
+        ctx,
+        "❌ No active broker session. Reconnect your broker from /start.",
+        buildBackToMenuMarkup(),
+        edit,
+      );
       return;
     }
 
     const monitorQueue = this.queues.get(QUEUE_NAMES.TRADE_MONITOR);
     if (!monitorQueue) {
-      await ctx.reply("❌ Monitor queue not available.");
+      await this.render(
+        ctx,
+        "❌ Order check is temporarily unavailable. Please try again shortly.",
+        buildBackToMenuMarkup(),
+        edit,
+      );
       return;
     }
 
@@ -286,26 +459,46 @@ export class TradingHandler {
       { jobId: makeJobId(["monitor", user.id, "ENTERED_TRADES", todayKey(), timeSlot, "manual"]) },
     );
 
-    await ctx.reply("✅ Monitor jobs enqueued (pending + entered). Worker will process shortly.");
+    await this.render(
+      ctx,
+      "✅ Checking your pending and open orders now. You'll be notified of any updates.",
+      buildBackToMenuMarkup(),
+      edit,
+    );
   }
 
-  /** /reconcile — Enqueue position reconciliation job for THIS user */
-  async handleManualReconcile(ctx: UserContext): Promise<void> {
+  /** /reconcile — Cross-check holdings with open trades for THIS user */
+  async handleManualReconcile(ctx: UserContext, edit = false): Promise<void> {
     const user = ctx.state.user;
     if (!user || !user.trading_enabled) {
-      await ctx.reply("❌ Trading must be enabled. Send /enable");
+      await this.render(
+        ctx,
+        "❌ Enable auto-trading first before syncing holdings.",
+        buildBackToMenuMarkup(),
+        edit,
+      );
       return;
     }
 
     const token = await this.redis.get(`token:${user.id}`);
     if (!token) {
-      await ctx.reply("❌ No valid token.");
+      await this.render(
+        ctx,
+        "❌ No active broker session. Reconnect your broker from /start.",
+        buildBackToMenuMarkup(),
+        edit,
+      );
       return;
     }
 
     const reconQueue = this.queues.get(QUEUE_NAMES.TRADE_RECONCILIATION);
     if (!reconQueue) {
-      await ctx.reply("❌ Reconciliation queue not available.");
+      await this.render(
+        ctx,
+        "❌ Holdings sync is temporarily unavailable. Please try again shortly.",
+        buildBackToMenuMarkup(),
+        edit,
+      );
       return;
     }
 
@@ -324,37 +517,57 @@ export class TradingHandler {
       { jobId },
     );
 
-    await ctx.reply("✅ Reconciliation job enqueued. Worker will cross-check your holdings.");
+    await this.render(
+      ctx,
+      "✅ Syncing your holdings with open trades now. We'll alert you if anything changed.",
+      buildBackToMenuMarkup(),
+      edit,
+    );
   }
 
-  /** /closedtrades — Fetch closed signals & enqueue reconciliation for THIS user */
-  async handleManualClosedTrades(ctx: UserContext): Promise<void> {
+  /** /closedtrades — Check closed signals & exit matching positions for THIS user */
+  async handleManualClosedTrades(ctx: UserContext, edit = false): Promise<void> {
     const user = ctx.state.user;
     if (!user || !user.trading_enabled) {
-      await ctx.reply("❌ Trading must be enabled. Send /enable");
+      await this.render(
+        ctx,
+        "❌ Enable auto-trading first before checking exits.",
+        buildBackToMenuMarkup(),
+        edit,
+      );
       return;
     }
 
     const token = await this.redis.get(`token:${user.id}`);
     if (!token) {
-      await ctx.reply("❌ No valid token.");
+      await this.render(
+        ctx,
+        "❌ No active broker session. Reconnect your broker from /start.",
+        buildBackToMenuMarkup(),
+        edit,
+      );
       return;
     }
 
     const reconQueue = this.queues.get(QUEUE_NAMES.TRADE_RECONCILIATION);
     if (!reconQueue) {
-      await ctx.reply("❌ Reconciliation queue not available.");
+      await this.render(
+        ctx,
+        "❌ Exit check is temporarily unavailable. Please try again shortly.",
+        buildBackToMenuMarkup(),
+        edit,
+      );
       return;
     }
 
-    await ctx.reply("🔄 Fetching closed trade signals...");
+    await this.render(ctx, "🔄 Checking for closed signals…", buildBackToMenuMarkup(), edit);
 
     try {
       const tradeSync = new TradeSyncService(this.cfg);
       const closed = await tradeSync.fetchClosedTrades();
 
       if (!closed || closed.length === 0) {
-        await ctx.reply("ℹ️ No closed signals found.");
+        await this.render(ctx, "ℹ️ No closed signals found.", buildBackToMenuMarkup(), edit);
         return;
       }
 
@@ -374,12 +587,44 @@ export class TradingHandler {
         { jobId },
       );
 
-      await ctx.reply(
-        `✅ Found ${closed.length} closed signal(s). Reconciliation job enqueued.\n` +
-          `Worker will cancel SL orders and exit positions.`,
+      await this.render(
+        ctx,
+        `✅ Found ${closed.length} closed signal(s). Checking and updating any matching orders now.`,
+        buildBackToMenuMarkup(),
+        edit,
       );
     } catch (err: any) {
-      await ctx.reply(`❌ Closed trades scan error: ${err?.message ?? "unknown"}`);
+      await this.render(
+        ctx,
+        `❌ Couldn't check closed signals right now. ${escapeHtml(friendlyErrorMessage(err?.message))}`,
+        buildBackToMenuMarkup(),
+        edit,
+      );
     }
+  }
+
+  private async render(
+    ctx: UserContext,
+    text: string,
+    replyMarkup: any,
+    edit: boolean,
+  ): Promise<void> {
+    if (edit) {
+      try {
+        await ctx.editMessageText(text, { parse_mode: "HTML", reply_markup: replyMarkup });
+        return;
+      } catch {
+        // Fallback to reply if message can't be edited
+      }
+    }
+    await ctx.reply(text, { parse_mode: "HTML", reply_markup: replyMarkup });
+  }
+
+  private async safeAnswer(ctx: UserContext, text?: string): Promise<void> {
+    try {
+      if (ctx.callbackQuery) {
+        await ctx.answerCbQuery(text);
+      }
+    } catch {}
   }
 }

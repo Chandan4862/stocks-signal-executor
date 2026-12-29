@@ -18,6 +18,7 @@ import { IpWhitelistService } from "../services/ipWhitelistService";
 import { AuditLogService } from "../services/auditLogService";
 import { UserRepository } from "../modules/user/userRepository";
 import { jobLogContext, logError, logInfo, logWarn, runWithLogContext } from "../services/logger";
+import { formatIpBlockedAlert } from "../telegram/ui/messageFormatter";
 
 function getDhanBaseUrl(cfg: AppConfig): string {
   return process.env.DHAN_API_BASE_URL
@@ -67,12 +68,7 @@ export function createIpSyncWorker(
 
         // Alert on failure: Ops Group gets the page, user gets the account impact
         if (!result.ordersAllowed && result.action === "BLOCKED") {
-          await audit.notify(
-            `🚫 Orders blocked\n` +
-              `IP whitelist could not be updated.\n` +
-              `${result.error ?? "Unknown error"}\n` +
-              `Run /ip_status or /ip_sync after this is resolved.`,
-          );
+          await audit.notify(formatIpBlockedAlert({ error: result.error }), "HTML");
           try {
             await notificationQueue.add("ip-alert", {
               userId,

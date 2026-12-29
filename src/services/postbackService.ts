@@ -18,6 +18,11 @@ import type { Client } from "pg";
 import { AuditLogService } from "./auditLogService";
 import { runWithLogContext } from "./logger";
 import { LifecycleEvents, TradeState } from "../enums/trade";
+import {
+  formatEntryRejected,
+  formatPositionClosed,
+  formatPostbackExitRejected,
+} from "../telegram/ui/messageFormatter";
 
 export interface PostbackPayload {
   dhanClientId: string;
@@ -218,13 +223,6 @@ export class PostbackService {
         tradedPrice,
         orderId,
       });
-
-      await audit.notify(
-        `⚡ POSTBACK: Entry Triggered\n` +
-          `Symbol: ${trade.symbol}\n` +
-          `Traded @ ₹${tradedPrice} | Qty: ${trade.quantity}\n` +
-          `OCO exit will be placed on next tick.`,
-      );
     } else if (["CANCELLED", "REJECTED", "EXPIRED"].includes(orderStatus)) {
       await this.pg.query(
         `UPDATE trades SET state = '${TradeState.CANCELLED}' WHERE id = $1 AND user_id = $2`,
@@ -241,10 +239,11 @@ export class PostbackService {
       });
 
       await audit.notify(
-        `⚡ POSTBACK: Entry ${orderStatus}\n` +
-          `Symbol: ${trade.symbol}\n` +
-          `Order: ${orderId}` +
-          (payload.omsErrorDescription ? `\nReason: ${payload.omsErrorDescription}` : ""),
+        formatEntryRejected({
+          symbol: trade.symbol,
+          reason: payload.omsErrorDescription || `Order ${orderStatus.toLowerCase()}`,
+        }),
+        "HTML",
       );
     }
   }
@@ -268,8 +267,6 @@ export class PostbackService {
       const entryPrice = Number(trade.entry_price);
       const qty = Number(trade.quantity);
       const pnl = (exitPrice - entryPrice) * qty;
-      const pnlSign = pnl >= 0 ? "+" : "";
-      const emoji = pnl >= 0 ? "🟢" : "🔴";
 
       await this.pg.query(
         `UPDATE trades SET state = '${TradeState.CLOSED}', exited_at = NOW(), exit_price = $1 WHERE id = $2 AND user_id = $3`,
@@ -302,10 +299,13 @@ export class PostbackService {
       });
 
       await audit.notify(
-        `⚡ ${emoji} POSTBACK: Exit Triggered — Position Closed\n` +
-          `Symbol: ${trade.symbol}\n` +
-          `Entry: ₹${entryPrice} → Exit: ₹${exitPrice}\n` +
-          `Qty: ${qty} | PnL: ${pnlSign}₹${pnl.toFixed(2)}`,
+        formatPositionClosed({
+          symbol: trade.symbol,
+          quantity: qty,
+          entryPrice,
+          exitPrice,
+        }),
+        "HTML",
       );
     } else if (["CANCELLED", "REJECTED", "EXPIRED"].includes(orderStatus)) {
       // Exit order failed — position UNPROTECTED
@@ -320,11 +320,12 @@ export class PostbackService {
       });
 
       await audit.notify(
-        `⚡ 🚨 POSTBACK: Exit Order ${orderStatus}\n` +
-          `Symbol: ${trade.symbol}\n` +
-          `Qty: ${trade.quantity} — Position UNPROTECTED!\n` +
-          `Order: ${orderId}\n` +
-          `Manual action required.`,
+        formatPostbackExitRejected({
+          symbol: trade.symbol,
+          quantity: trade.quantity,
+          broker: "dhan",
+        }),
+        "HTML",
       );
 
       await audit.notifyOps(

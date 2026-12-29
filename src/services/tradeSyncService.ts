@@ -15,6 +15,7 @@ import type { AppConfig } from "../config/schema";
 import type { ActiveTrade } from "../models/activeTrade";
 import type { ClosedTrade } from "../models/closedTrade";
 import { InstrumentType } from "../enums/trade";
+import { loggedApiCall } from "../modules/broker/brokerResponseLogger";
 
 // Re-export sub-services for convenient access
 export { TradeEntryService } from "./tradeEntryService";
@@ -26,7 +27,9 @@ export class TradeSyncService {
   constructor(private cfg: AppConfig) {}
 
   async fetchActiveTrades(): Promise<ActiveTrade[]> {
-    const { data } = await axios.get(this.cfg.apis.activeTradesUrl);
+    const { data } = await loggedApiCall("signals", "GET", this.cfg.apis.activeTradesUrl, () =>
+      axios.get(this.cfg.apis.activeTradesUrl),
+    );
     const list = Array.isArray(data) ? data : (data?.list?.data ?? []);
     if (Array.isArray(list) && list.length > 0) {
       return (list as any[]).map(this.normalizeActive);
@@ -35,7 +38,9 @@ export class TradeSyncService {
   }
 
   async fetchClosedTrades(): Promise<ClosedTrade[]> {
-    const { data } = await axios.get(this.cfg.apis.closedTradesUrl);
+    const { data } = await loggedApiCall("signals", "GET", this.cfg.apis.closedTradesUrl, () =>
+      axios.get(this.cfg.apis.closedTradesUrl),
+    );
     const list = Array.isArray(data) ? data : (data?.list?.data ?? []);
     if (Array.isArray(list) && list.length > 0) {
       return (list as any[]).map(this.normalizeClosed);

@@ -1,5 +1,5 @@
 /*
-  IpHandler: Telegram command handlers for IP whitelisting management.
+  IpHandler: Telegram command & menu handlers for IP whitelisting management.
 
   Per-user commands:
     /ip_status — View current IP whitelist state
@@ -9,6 +9,7 @@
     /ip_whitelist_all — Enqueue IP sync jobs for ALL active users
 */
 
+import { Markup } from "telegraf";
 import type { Queue } from "bullmq";
 import type { Pool } from "pg";
 import type Redis from "ioredis";
@@ -19,6 +20,8 @@ import { UserRepository } from "../../modules/user/userRepository";
 import type { IpSyncJob } from "../../queues/jobs";
 import { makeJobId, todayKey } from "../../queues/jobs";
 import { QUEUE_NAMES } from "../../queues/queueRegistry";
+import { CALLBACKS, buildBackToMenuMarkup } from "../ui/menus";
+import { escapeHtml, formatBrokerName, friendlyErrorMessage } from "../ui/messageFormatter";
 
 export class IpHandler {
   constructor(
@@ -30,105 +33,126 @@ export class IpHandler {
   ) {}
 
   /** /ip_status — Show IP whitelist state for the calling user */
-  async handleIpStatus(ctx: UserContext): Promise<void> {
+  async handleIpStatus(ctx: UserContext, edit = false): Promise<void> {
     const user = ctx.state.user;
     if (!user) return;
 
     if (String(user.broker || "dhan") !== "dhan") {
-      await ctx.reply(
-        `ℹ️ IP whitelist API sync is Dhan-only.\n` +
-          `For ${user.broker}, whitelist this server IP on the broker API dashboard.`,
-      );
+      await this.handleIpGuide(ctx, edit);
       return;
     }
 
     if (!user.dhan_client_id) {
-      await ctx.reply("❌ No Dhan client ID configured. Send /setup_broker dhan <id>");
+      await this.render(
+        ctx,
+        `<b>IP Whitelist</b> (Dhan)\n\nConnect your Dhan account first from /start.`,
+        buildBackToMenuMarkup(),
+        edit,
+      );
       return;
     }
 
     const audit = new AuditLogService(null, user.id);
     const ipService = new IpWhitelistService(this.pool, this.redis, audit);
-
     const dbState = await ipService.getDbStatus(user.id);
-    const cached = await ipService.getCachedStatus(user.id);
 
-    if (!dbState && !cached) {
-      await ctx.reply(
-        `📡 IP Whitelist Status\n\n` +
-          `No IP whitelist data yet.\n` +
-          `Run /ip_sync to perform initial sync with Dhan.`,
+    const buttons = Markup.inlineKeyboard([
+      [
+        Markup.button.callback("🔄 Refresh", CALLBACKS.IP_STATUS),
+        Markup.button.callback("🔁 Sync IP", CALLBACKS.IP_SYNC),
+      ],
+      [Markup.button.callback("← Back to Menu", CALLBACKS.MAIN_MENU)],
+    ]).reply_markup;
+
+    if (!dbState) {
+      await this.render(
+        ctx,
+        `<b>IP Whitelist</b> (Dhan)\n\n` +
+          `No IP whitelist status yet.\n` +
+          `Tap <b>Sync IP</b> below to set it up.`,
+        buttons,
+        edit,
       );
       return;
     }
 
-    const lines: string[] = [`📡 IP Whitelist Status\n`];
+    const lines: string[] = [
+      `<b>IP Whitelist</b> (Dhan • ${dbState.orders_allowed ? "✅ Ready" : "🚫 Action Needed"})\n`,
+      `Orders Allowed: ${dbState.orders_allowed ? "✅ Yes" : "🚫 No"}`,
+      `Server IP: <code>${escapeHtml(dbState.detected_ip ?? "—")}</code>`,
+      `Primary IP: <code>${escapeHtml(dbState.primary_ip ?? "—")}</code>`,
+      `Secondary IP: <code>${escapeHtml(dbState.secondary_ip ?? "—")}</code>`,
+      ``,
+      `Primary Slot: ${dbState.modify_date_primary ? `available after ${escapeHtml(dbState.modify_date_primary)}` : "available now"}`,
+      `Secondary Slot: ${dbState.modify_date_secondary ? `available after ${escapeHtml(dbState.modify_date_secondary)}` : "available now"}`,
+      ``,
+      `Last Checked: ${
+        dbState.last_synced_at
+          ? new Date(dbState.last_synced_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })
+          : "Never"
+      }`,
+    ];
 
-    if (dbState) {
-      lines.push(`Orders Allowed: ${dbState.orders_allowed ? "✅ Yes" : "🚫 No"}`);
-      lines.push(`IP Match: ${dbState.ip_match_status ?? "Unknown"}`);
-      lines.push(`Detected IP: ${dbState.detected_ip ?? "—"}`);
-      lines.push(`Primary IP: ${dbState.primary_ip ?? "—"}`);
-      lines.push(`Secondary IP: ${dbState.secondary_ip ?? "—"}`);
-      lines.push(``);
-
-      const primaryCooldown = dbState.modify_date_primary
-        ? `modifiable after ${dbState.modify_date_primary}`
-        : "available";
-      const secondaryCooldown = dbState.modify_date_secondary
-        ? `modifiable after ${dbState.modify_date_secondary}`
-        : "available";
-      lines.push(`Primary Slot: ${primaryCooldown}`);
-      lines.push(`Secondary Slot: ${secondaryCooldown}`);
-      lines.push(``);
-
-      lines.push(
-        `Last Synced: ${dbState.last_synced_at ? new Date(dbState.last_synced_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }) : "Never"}`,
-      );
-      if (dbState.last_set_at) {
-        lines.push(
-          `Last Set: ${new Date(dbState.last_set_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })} (${dbState.last_set_slot})`,
-        );
-      }
-      if (dbState.sync_error) {
-        lines.push(`\n⚠️ Last Error: ${dbState.sync_error}`);
-      }
+    if (dbState.sync_error) {
+      lines.push(`\n⚠️ ${escapeHtml(friendlyErrorMessage(dbState.sync_error))}`);
     }
 
-    if (cached) {
-      lines.push(`\n📦 Cache: ordersAllowed=${cached.ordersAllowed}, synced=${cached.syncedAt}`);
-    }
+    await this.render(ctx, lines.join("\n"), buttons, edit);
+  }
 
-    await ctx.reply(lines.join("\n"));
+  /** Friendly guide for non-Dhan brokers (Groww, etc.) */
+  async handleIpGuide(ctx: UserContext, edit = false): Promise<void> {
+    const user = ctx.state.user;
+    const brokerName = escapeHtml(formatBrokerName(user?.broker || "your broker"));
+    await this.render(
+      ctx,
+      `<b>IP Whitelist Guide</b> (${brokerName})\n\n` +
+        `Automatic IP sync is currently supported for Dhan only.\n` +
+        `For ${brokerName}, whitelist this server's static IP on your broker's API dashboard.`,
+      buildBackToMenuMarkup(),
+      edit,
+    );
   }
 
   /** /ip_sync — Trigger manual IP sync for the calling user */
-  async handleIpSync(ctx: UserContext): Promise<void> {
+  async handleIpSync(ctx: UserContext, fromCallback = false): Promise<void> {
     const user = ctx.state.user;
     if (!user) return;
 
     if (String(user.broker || "dhan") !== "dhan") {
-      await ctx.reply(
-        `ℹ️ IP whitelist API sync is Dhan-only.\n` +
-          `For ${user.broker}, whitelist this server IP on the broker API dashboard.`,
-      );
+      await this.handleIpGuide(ctx, fromCallback);
       return;
     }
 
     if (!user.dhan_client_id) {
-      await ctx.reply("❌ No Dhan client ID configured. Send /setup_broker dhan <id>");
+      await this.render(
+        ctx,
+        "❌ Connect your Dhan account first from /start.",
+        buildBackToMenuMarkup(),
+        fromCallback,
+      );
       return;
     }
 
     const token = await this.redis.get(`token:${user.id}`);
     if (!token) {
-      await ctx.reply("❌ No valid token. Generate one first via /setup_totp");
+      await this.render(
+        ctx,
+        "❌ No active session found. Reconnect your broker from /start.",
+        buildBackToMenuMarkup(),
+        fromCallback,
+      );
       return;
     }
 
     const ipSyncQueue = this.queues.get(QUEUE_NAMES.IP_SYNC);
     if (!ipSyncQueue) {
-      await ctx.reply("❌ IP sync queue not available.");
+      await this.render(
+        ctx,
+        "❌ IP sync is temporarily unavailable. Please try again shortly.",
+        buildBackToMenuMarkup(),
+        fromCallback,
+      );
       return;
     }
 
@@ -145,8 +169,16 @@ export class IpHandler {
       { jobId },
     );
 
-    await ctx.reply(
-      "🔄 IP sync job enqueued.\nWorker will check and fix your IP whitelist shortly.",
+    const buttons = Markup.inlineKeyboard([
+      [Markup.button.callback("🔄 Check Status", CALLBACKS.IP_STATUS)],
+      [Markup.button.callback("← Back to Menu", CALLBACKS.MAIN_MENU)],
+    ]).reply_markup;
+
+    await this.render(
+      ctx,
+      `🔄 <b>Updating IP Whitelist</b> (Dhan)\n\nWe're syncing your server IP now. Check back in a few seconds.`,
+      buttons,
+      fromCallback,
     );
   }
 
@@ -182,7 +214,6 @@ export class IpHandler {
     for (const user of users) {
       if (!user.dhan_client_id) continue;
 
-      // Only sync for users with a valid token
       const hasToken = await this.redis.exists(`token:${user.id}`);
       if (!hasToken) continue;
 
@@ -205,5 +236,25 @@ export class IpHandler {
       `✅ Enqueued ${enqueued} IP sync job(s) for active users.\n` +
         `Worker will process each user's IP whitelist.`,
     );
+  }
+
+  private async render(
+    ctx: UserContext,
+    text: string,
+    replyMarkup: any,
+    edit: boolean,
+  ): Promise<void> {
+    if (edit) {
+      try {
+        await ctx.answerCbQuery();
+      } catch {}
+      try {
+        await ctx.editMessageText(text, { parse_mode: "HTML", reply_markup: replyMarkup });
+        return;
+      } catch {
+        // Fallback to reply if message can't be edited
+      }
+    }
+    await ctx.reply(text, { parse_mode: "HTML", reply_markup: replyMarkup });
   }
 }

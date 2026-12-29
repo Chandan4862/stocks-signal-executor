@@ -25,14 +25,20 @@ const DEFAULTS: Record<string, string> = {
   tsl_trailing_step_pct: "1",
 };
 
+/** User-editable settings exposed in the Telegram /config menu (excludes internal TSL keys). */
+export const USER_CONFIG_KEYS = [
+  "max_trade_capital",
+  "per_trade_capital",
+  "max_active_trades",
+] as const;
+
+export type UserConfigKey = (typeof USER_CONFIG_KEYS)[number];
+
 /** Human-readable descriptions for /config display. */
 const DESCRIPTIONS: Record<string, string> = {
   max_trade_capital: "Max total deployed capital (₹)",
   per_trade_capital: "Capital per trade (₹)",
   max_active_trades: "Max concurrent active trades",
-  tsl_increment_rs: "Trailing SL increment (₹)",
-  tsl_initial_sl_pct: "Initial SL % below entry",
-  tsl_trailing_step_pct: "Trailing step % of CMP",
 };
 
 export class ConfigService {
@@ -115,7 +121,7 @@ export class ConfigService {
       this.cache.set(key, value);
       return { ok: true, message: `✅ ${key} updated to ${value}` };
     } catch (err: any) {
-      return { ok: false, message: `DB error: ${err?.message ?? "unknown"}` };
+      return { ok: false, message: "Couldn't save that setting right now. Please try again." };
     }
   }
 
@@ -184,7 +190,7 @@ export class ConfigService {
     } catch (err: any) {
       return {
         ok: false,
-        message: `DB error: ${err?.message ?? "unknown"}`,
+        message: "Couldn't save that setting right now. Please try again.",
       };
     }
   }
@@ -209,25 +215,32 @@ export class ConfigService {
   }
 
   /**
-   * Returns formatted config display with markers showing which values
-   * are user-overridden vs global defaults.
-   * ✏️ = user override, 🌐 = global default
+   * Returns current value (with user override applied if loaded) for a config key.
+   */
+  getValue(key: string): string {
+    return this.cache.get(key) ?? DEFAULTS[key] ?? "";
+  }
+
+  /**
+   * Returns hardcoded default value for a config key.
+   */
+  getDefault(key: string): string {
+    return DEFAULTS[key] ?? "";
+  }
+
+  /**
+   * Returns formatted user-facing config display (excludes internal TSL keys).
    */
   getAllWithOverrides(userOverrides: Set<string>): string {
-    const lines: string[] = ["⚙️ Your Trading Configuration\n"];
-    for (const key of Object.keys(DEFAULTS)) {
+    const lines: string[] = ["<b>Your Trading Settings</b>\n"];
+    for (const key of USER_CONFIG_KEYS) {
       const val = this.cache.get(key) ?? DEFAULTS[key];
       const desc = DESCRIPTIONS[key] ?? "";
       const marker = userOverrides.has(key) ? "✏️" : "🌐";
       const defaultVal = DEFAULTS[key];
-      const defaultHint = userOverrides.has(key) ? ` [default: ${defaultVal}]` : "";
-      lines.push(`  ${marker} ${key}: ${val}  (${desc})${defaultHint}`);
+      const defaultHint = userOverrides.has(key) ? ` <i>(default: ${defaultVal})</i>` : "";
+      lines.push(`${marker} <b>${desc}</b>: ${val}${defaultHint}`);
     }
-    lines.push("\n✏️ = your override  🌐 = global default");
-    lines.push("\nCommands:");
-    lines.push("  /config <key> <value> — set a value");
-    lines.push("  /config reset <key> — revert to default");
-    lines.push("  /config reset all — revert all overrides");
     return lines.join("\n");
   }
 

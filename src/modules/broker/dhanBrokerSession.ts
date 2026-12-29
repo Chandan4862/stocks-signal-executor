@@ -2,6 +2,7 @@ import axios from "axios";
 import type { CredentialVault } from "../auth/credentialVault";
 import { generateTotpCode } from "../auth/totp";
 import type { BrokerSession, SessionEnsureResult } from "./brokerPort";
+import { loggedApiCall } from "./brokerResponseLogger";
 
 const DHAN_API_BASE = process.env.DHAN_API_BASE_URL
   ? `${process.env.DHAN_API_BASE_URL}/v2`
@@ -26,31 +27,37 @@ export class DhanBrokerSession implements BrokerSession {
       return {
         status: "user_action_required",
         action: "setup_broker",
-        hint: "Send /setup_broker dhan <client_id>",
+        hint: "Open Broker Setup from /start to connect your Dhan account.",
       };
     }
     if (!user.dhan_credentials_enc || !user.dhan_credentials_iv) {
       return {
         status: "user_action_required",
         action: "setup_totp",
-        hint: "Send /setup_totp <pin> <totp_secret>",
+        hint: "Open Broker Setup from /start to enter your Dhan PIN and TOTP secret.",
       };
     }
 
-    const creds = await this.vault.decrypt(user.id, user.dhan_credentials_enc, user.dhan_credentials_iv);
+    const creds = await this.vault.decrypt(
+      user.id,
+      user.dhan_credentials_enc,
+      user.dhan_credentials_iv,
+    );
     if (!creds.totpSecret || !creds.pin) {
       return {
         status: "user_action_required",
         action: "setup_totp",
-        hint: "Dhan PIN or TOTP secret is missing. Send /setup_totp <pin> <totp_secret>",
+        hint: "Dhan PIN or TOTP secret is missing. Open Broker Setup from /start to update them.",
       };
     }
 
     const totp = generateTotpCode(creds.totpSecret);
-    const { data } = await axios.post(`${DHAN_AUTH_BASE}/app/generateAccessToken`, null, {
-      params: { dhanClientId: clientId, pin: creds.pin, totp },
-      timeout: 15_000,
-    });
+    const { data } = await loggedApiCall("dhan", "POST", "/app/generateAccessToken", () =>
+      axios.post(`${DHAN_AUTH_BASE}/app/generateAccessToken`, null, {
+        params: { dhanClientId: clientId, pin: creds.pin, totp },
+        timeout: 15_000,
+      }),
+    );
 
     if (!data?.accessToken) {
       throw new Error("generateAccessToken response missing accessToken");
@@ -65,10 +72,12 @@ export class DhanBrokerSession implements BrokerSession {
 
   async validateSession(token: string): Promise<boolean> {
     try {
-      await axios.get(`${DHAN_API_BASE}/profile`, {
-        headers: { "access-token": token },
-        timeout: 10_000,
-      });
+      await loggedApiCall("dhan", "GET", "/profile", () =>
+        axios.get(`${DHAN_API_BASE}/profile`, {
+          headers: { "access-token": token },
+          timeout: 10_000,
+        }),
+      );
       return true;
     } catch {
       return false;
@@ -84,14 +93,16 @@ export class DhanBrokerSession implements BrokerSession {
       return {
         status: "user_action_required",
         action: "setup_broker",
-        hint: "Send /setup_broker dhan <client_id>",
+        hint: "Open Broker Setup from /start to connect your Dhan account.",
       };
     }
 
-    const { data } = await axios.get(`${DHAN_API_BASE}/RenewToken`, {
-      headers: { "access-token": token, dhanClientId: clientId },
-      timeout: 10_000,
-    });
+    const { data } = await loggedApiCall("dhan", "GET", "/RenewToken", () =>
+      axios.get(`${DHAN_API_BASE}/RenewToken`, {
+        headers: { "access-token": token, dhanClientId: clientId },
+        timeout: 10_000,
+      }),
+    );
 
     if (!data?.accessToken) {
       throw new Error("RenewToken response missing accessToken");

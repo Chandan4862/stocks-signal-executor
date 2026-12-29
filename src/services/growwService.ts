@@ -8,6 +8,7 @@ import axios, { AxiosError, AxiosInstance } from "axios";
 import { AuditLogService } from "./auditLogService";
 import { LifecycleEvents } from "../enums/trade";
 import { BrokerApiError } from "../modules/broker/brokerApiError";
+import { attachBrokerResponseLogger } from "../modules/broker/brokerResponseLogger";
 import type {
   GrowwCancelGttResult,
   GrowwCreateGttRequest,
@@ -219,6 +220,7 @@ export class GrowwService {
         },
         timeout: 10_000,
       });
+      attachBrokerResponseLogger(this.http, "groww");
     }
 
     return this.http;

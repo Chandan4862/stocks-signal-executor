@@ -13,6 +13,11 @@ import { AuditLogService } from "./auditLogService";
 import { LifecycleEvents, TradeState } from "../enums/trade";
 import { DhanApiError } from "./dhanService";
 import { logError } from "./logger";
+import {
+  formatExitOrderFailed,
+  formatPositionClosed,
+  formatTradeEntered,
+} from "../telegram/ui/messageFormatter";
 
 export interface SellAndCloseOptions {
   store: StateStore;
@@ -59,11 +64,14 @@ export class TradeHelpers {
     });
 
     await audit.notify(
-      `✅ ENTRY Confirmed\n` +
-        `Symbol: ${tradeRow.symbol}\n` +
-        `Entered @ ₹${entryPrice} | Qty: ${quantity}\n` +
-        `🎯 Target: ₹${tradeRow.target ?? "N/A"} | 🛑 SL: ₹${tradeRow.sl_trigger ?? "N/A"}\n` +
-        `Source: ${source}`,
+      formatTradeEntered({
+        symbol: tradeRow.symbol,
+        quantity,
+        entryPrice,
+        target: tradeRow.target,
+        stopLoss: tradeRow.sl_trigger,
+      }),
+      "HTML",
     );
 
     return true;
@@ -130,8 +138,6 @@ export class TradeHelpers {
 
       const entryPrice = Number(tradeRow.entry_price);
       const pnl = (exitPrice - entryPrice) * tradeRow.quantity;
-      const pnlSign = pnl >= 0 ? "+" : "";
-      const emoji = pnl >= 0 ? "🟢" : "🔴";
 
       await audit.info(LifecycleEvents.SELL_PLACED, {
         id: tradeRow.id,
@@ -143,11 +149,14 @@ export class TradeHelpers {
       });
 
       await audit.notify(
-        `${emoji} SELL — Position Closed\n` +
-          `Symbol: ${tradeRow.symbol}\n` +
-          `Entry: ₹${entryPrice} → Exit: ₹${exitPrice}\n` +
-          `Qty: ${tradeRow.quantity} | PnL: ${pnlSign}₹${pnl.toFixed(2)}\n` +
-          `Source: ${source}`,
+        formatPositionClosed({
+          symbol: tradeRow.symbol,
+          quantity: tradeRow.quantity,
+          entryPrice,
+          exitPrice,
+          source,
+        }),
+        "HTML",
       );
 
       return { success: true, orderId: sellRes.orderId };
@@ -164,17 +173,15 @@ export class TradeHelpers {
       );
       await audit.critical(LifecycleEvents.ERROR_OCCURRED, payload);
 
-      const holdingsHint =
-        err instanceof BrokerApiError && err.holdingsAuthRequired
-          ? "\nHoldings authorisation is required before this sell can complete."
-          : "";
-
       await audit.notify(
-        `🚨 SELL FAILED\n` +
-          `Symbol: ${tradeRow.symbol}\n` +
-          `Qty: ${tradeRow.quantity}\n` +
-          `Error: ${err?.message ?? String(err)}${holdingsHint}\n` +
-          `Will retry on next tick. Manual exit may be needed.`,
+        formatExitOrderFailed({
+          symbol: tradeRow.symbol,
+          quantity: tradeRow.quantity,
+          broker: broker.broker,
+          holdingsAuthRequired: err instanceof BrokerApiError && err.holdingsAuthRequired,
+          error: err?.message ?? String(err),
+        }),
+        "HTML",
       );
 
       await audit.notifyOps(

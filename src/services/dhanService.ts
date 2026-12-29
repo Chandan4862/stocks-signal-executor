@@ -129,6 +129,7 @@ export interface PlaceSuperOrderRequest {
 
 import { AuditLogService } from "./auditLogService";
 import { LifecycleEvents } from "../enums/trade";
+import { attachBrokerResponseLogger } from "../modules/broker/brokerResponseLogger";
 
 /* ------------------------------------------------------------------ */
 /*  Dhan API Error Handling                                            */
@@ -296,6 +297,8 @@ export class DhanService {
         },
         timeout: 10_000,
       });
+
+      attachBrokerResponseLogger(this.http, "dhan");
 
       this.http.interceptors.request.use((config) => {
         (config as { metadata?: { start: number } }).metadata = { start: Date.now() };
