@@ -312,10 +312,37 @@ export class TradingHandler {
     const capital = await this.userRepo.getDeployedCapitalForUser(user.id);
     const brokerName = escapeHtml(formatBrokerName(user.broker || "dhan"));
 
+    let sessionValid = false;
+    if (token) {
+      try {
+        if (this.vault) {
+          const brokerSession = BrokerRegistry.sessionFor(user, this.vault);
+          const verification = brokerSession.verifySession
+            ? await brokerSession.verifySession(token)
+            : { valid: await brokerSession.validateSession(token) };
+          sessionValid = verification.valid;
+        } else {
+          const audit = new AuditLogService(null, user.id);
+          const broker = BrokerRegistry.forUser({
+            user,
+            token,
+            audit,
+            cfg: this.cfg,
+            pool: this.pool,
+          });
+          sessionValid = await broker.validateSession();
+        }
+      } catch {
+        sessionValid = false;
+      }
+    }
+
     const connectionLine = token
-      ? user.dhan_credentials_enc
-        ? `✅ Connected (auto-renew · ${Math.max(1, Math.round(tokenTTL / 3600))}h left)`
-        : `✅ Connected (${Math.max(1, Math.round(tokenTTL / 3600))}h left)`
+      ? sessionValid
+        ? user.dhan_credentials_enc
+          ? `✅ Connected (auto-renew · ${Math.max(1, Math.round(tokenTTL / 3600))}h left)`
+          : `✅ Connected (${Math.max(1, Math.round(tokenTTL / 3600))}h left)`
+        : `⚠️ Verification failed (try /renew_token)`
       : user.dhan_credentials_enc
         ? `⚠️ Reconnecting soon`
         : `❌ Not connected`;
